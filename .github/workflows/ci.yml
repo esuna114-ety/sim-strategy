@@ -75,15 +75,21 @@ jobs:
   windows:
     name: Build + test + benchmark (Windows)
     runs-on: [self-hosted, strategy-windows]
+    # Windows PowerShell (System32), not pwsh: the runner starts at boot as a
+    # background task, and the Microsoft Store pwsh found on PATH can't be
+    # launched from there ("Access is denied").
+    defaults:
+      run:
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
       # A target folder that survives between runs: builds redo only what
       # changed (it will matter once the Bevy client lands).
-      - shell: pwsh
+      - shell: powershell
         run: Add-Content $env:GITHUB_ENV "CARGO_TARGET_DIR=$env:USERPROFILE\.sim-strategy-target\${{ github.job }}"
       # Same PC fixes as sim-core's runner: Rust's folder on PATH, Git Bash
       # before WSL's bash, and rustup's proxy names present.
-      - shell: pwsh
+      - shell: powershell
         run: |
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.cargo\bin"
           Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
@@ -96,14 +102,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97
         with:
           components: clippy
-      - shell: pwsh
+      - shell: powershell
         run: Add-Content $env:GITHUB_PATH (Split-Path (rustup which cargo))
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --all-targets --locked
       - run: cargo test --workspace --doc --locked
       # The batch runner in release mode, failing below the floor.
       - name: Benchmark (2,000 games x 4 nations, 1850 to 2100)
-        shell: pwsh
+        shell: powershell
         run: |
           cargo build --release -p strategy_cli --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
