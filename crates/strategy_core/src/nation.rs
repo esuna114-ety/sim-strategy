@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Budget;
 use crate::hash::Fnv1a;
+use crate::map::{Resource, TileId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NationId(pub u8);
@@ -48,10 +49,42 @@ pub struct Nation {
     pub carbon_intensity: f64,
     /// Emissions this turn.
     pub emissions: f64,
+    /// The hint a nation starts with: the resources its land is rich in.
+    /// Nothing more (no amounts, no places).
+    pub rich_in: [Option<Resource>; 2],
+    /// Where its capital stands.
+    pub capital: TileId,
+    /// Raw resources extracted and not yet used, by `Resource::index`.
+    pub stock: [f64; Resource::COUNT],
 }
 
 impl Nation {
-    pub(crate) fn starting(id: NationId, archetype: Archetype, rng: &mut ChaCha8Rng) -> Self {
+    /// Picks the resources a nation of this archetype is rich in: two for a
+    /// resource nation, one for the others.
+    pub(crate) fn roll_rich_in(
+        archetype: Archetype,
+        rng: &mut ChaCha8Rng,
+    ) -> [Option<Resource>; 2] {
+        let first = Resource::ALL[rng.random_range(0..Resource::COUNT)];
+        let second = if archetype == Archetype::Resource {
+            let mut r = Resource::ALL[rng.random_range(0..Resource::COUNT - 1)];
+            if r >= first {
+                r = Resource::ALL[r.index() + 1];
+            }
+            Some(r)
+        } else {
+            None
+        };
+        [Some(first), second]
+    }
+
+    pub(crate) fn starting(
+        id: NationId,
+        archetype: Archetype,
+        rich_in: [Option<Resource>; 2],
+        capital: TileId,
+        rng: &mut ChaCha8Rng,
+    ) -> Self {
         // Archetype leanings, then a little seeded variety.
         let (inequality, education, output) = match archetype {
             Archetype::Social => (0.32, 0.30, 0.9),
@@ -69,6 +102,9 @@ impl Nation {
             knowledge: 0.0,
             carbon_intensity: 1.0,
             emissions: 0.0,
+            rich_in,
+            capital,
+            stock: [0.0; Resource::COUNT],
         }
     }
 
@@ -91,6 +127,13 @@ impl Nation {
             self.carbon_intensity,
             self.emissions,
         ] {
+            h.f64(v);
+        }
+        for r in self.rich_in {
+            h.u64(r.map_or(u64::MAX, |r| r as u64));
+        }
+        h.u64(u64::from(self.capital.0));
+        for v in self.stock {
             h.f64(v);
         }
     }

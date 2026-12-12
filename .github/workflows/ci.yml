@@ -24,9 +24,10 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
-  # Whole 250-turn games per second in the batch runner. Balance runs need
-  # thousands of games in seconds. The floor sits far below what the Phase 1
-  # rules reach, so it catches big regressions only; revisit it each phase.
+  # Whole 250-turn games per second in the batch runner (all cores). Balance
+  # runs need thousands of games in seconds. Phase 2 reaches ~650 games/s per
+  # core in the Linux container; the floor catches big regressions only.
+  # Revisit it each phase.
   BENCH_MIN_GAMES_PER_SEC: 500
 
 jobs:
