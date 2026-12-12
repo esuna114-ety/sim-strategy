@@ -27,7 +27,8 @@ sim-strategy/
 ├── deploy/windows/            # self-hosted CI runner setup for the owner's PC
 └── crates/
     ├── strategy_core/         # headless rules: SimWorld, SimCommand, map, nations, units, bots
-    └── strategy_cli/          # batch runner: speed and balance metrics, CSV output
+    ├── strategy_cli/          # batch runner: speed and balance metrics, CSV output
+    └── game_client/           # Bevy 0.20 frontend (binary sim_strategy): map, panels, turn loop
 ```
 
 ## 5. Phases
@@ -42,7 +43,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves (section 9) | Tech progression tests, TRL timings in batch metrics |
 | 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders (section 10) | Social metrics respond to policy in tests |
 | 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score (section 11) | Crisis tests, win and loss rates per strategy across 1,000 seeds |
-| 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette | Playable 1850 to 1950 game on Windows |
+| 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette (section 12) | Playable 1850 to 1950 game on Windows |
 
 ## 6. Batch runner
 
@@ -152,3 +153,33 @@ Each phase is verified with tests and the batch runner before the next starts.
 - **Bots**: each style has a green share (industrial 0.05 to balanced and social 0.15) and adds more green spending as warming passes one degree (half as much for the industrial style).
 - **Batch runner**: warming, floods, shortages and embargoes per game; shared win, climate collapse and time-out rates; per strategy the clean share, the share that flourished, the share that won, and the contribution score.
 - **Scenario setup**: `scenario_set_emissions` and `scenario_set_standing`, for tests and hand-made scenarios.
+
+## 12. Game client (Phase 7)
+
+`crates/game_client`, Bevy 0.20, binary `sim_strategy`. It owns a `SimWorld` (3 nations, 1850 to 1950), reads it after every turn and pushes `SimCommand`s; nothing in it changes the simulation directly.
+
+- **Map** (`hexmap.rs`): pointy-top hexes in one mesh with vertex colours, a soft painterly palette per terrain, owned land tinted with its nation's colour, borders drawn along shared edges, and markers rebuilt after each turn (capitals, deposits the player knows, mines, factories dimmed when idle, survey teams). Screen maths is `f32` and stays in the client.
+- **Camera** (`camera.rs`): WASD or arrows, or drag with the right or middle mouse button, to pan; one zoom step per wheel notch; left click selects a tile (ignored over panels).
+- **Display** (`display.rs`): laid out for a 1080-pixel-high window and scaled with its height (UI and world), so a 3440x1440 ultrawide or a 4K screen looks the same; the window opens maximised.
+- **Plan** (`game.rs`): during a turn the player's orders sit in a `Plan` (one research choice, one survey destination, pilot plants, at most one build per tile), each line cancellable; a second click replaces, never stacks. Nothing reaches the simulation until the turn ends.
+- **Turn loop** (`game.rs`): you play the first nation. End turn (button, Enter or Space) sends your budget, your plan as commands (`Plan::commands`), the trade ministry's orders (`bots::assist_trade`) and, unless you sent the team yourself or turned it off, the survey ministry's (`bots::assist_survey`); bots play the other nations (`bots::play_turn_except`); then the turn resolves.
+- **Panels** (`ui.rs`), rebuilt when something changes. Left: your nation's numbers (treasury, output, needs, Gini, trust, unrest, warming, flood risk, clean energy, Flourishing streak, contribution), End turn, budget with plus and minus buttons (other shares adjust so the total stays 100%), research focus and pilot plants, this year's orders, auto-survey, and the selected tile (terrain, owner, survey result, mine or factory, Send survey team, Open mine, Build a factory of any unlocked kind). Right: the supply chain (stockpile, factories per kind with idle counts and missing inputs), all nations, crises in force, and the gazette (TRL milestones, floods, shortages, embargoes, Flourishing, the outcome).
+- **Encyclopedia** (`help.rs`, F1 or the book buttons): every system explained, and the real history of each technology; game numbers are read from `strategy_core` so the text cannot drift from the rules.
+- **Icons** (`icons.rs`, `fonts.rs`): Noto Sans and monochrome Noto Emoji (SIL OFL, `assets/fonts/`) compiled into the exe; every text uses the pair, so icons sit inside any label. A test checks every icon is in the font. Unsurveyed land is drawn under a haze.
+- **Saves** (`save.rs`, F5 / F9): the whole `Game` (the `SimWorld` with its RNG, the plan, budget, gazette) as JSON in `%APPDATA%\sim-strategy\saves` (XDG data folder elsewhere); an autosave at every new turn. Both the client and the core carry a format number; a save from another version is refused, not misread.
+- **Debug** (F3): play 1, 5, 10, 25 years or to the end in one click; shows the state hash and the save folder.
+- **Seed**: a new map every launch; `SIM_STRATEGY_SEED=<n>` replays one.
+- **CI** builds the client in release on Windows and uploads `sim_strategy.exe` as a run artifact; releases add it to the zip.
+
+## 13. Saves and multiplayer
+
+`SimWorld` is `Serialize + Deserialize`, random generator and queued commands included: `SimWorld::save` / `SimWorld::load` (JSON, numbers written to round-trip exactly) restore a game that plays on bit-identically, which `tests/save.rs` checks. `SAVE_FORMAT` is bumped whenever `State` changes shape.
+
+Multiplayer is not built yet, but the design is meant for it from the start:
+
+- **Lockstep on turns.** Each player's turn is a list of `SimCommand`s (the client's `Plan::commands` plus the budget). A host collects every player's list, then each machine pushes them in nation-id order and calls `end_turn`. Because the core is deterministic on every platform, all copies stay identical without sending the state.
+- **Desync check.** After each turn every machine reports `state_hash`; a mismatch is a bug, and the host resends its save.
+- **Joining and resuming** use the same save snapshot.
+- **Transport** can start as simple as a direct TCP connection to the host's IP (or a LAN), one small message per player per turn; a relay or Steam can come later without touching the core.
+- Bots fill the nations nobody plays, exactly as now.
+

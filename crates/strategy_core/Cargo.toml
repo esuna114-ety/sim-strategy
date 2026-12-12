@@ -11,11 +11,10 @@ publish.workspace = true
 # bevy_winit, bevy_audio, wgpu or winit here. CI checks it.
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 
 [lints]
 workspace = true
 
-[dev-dependencies]
-serde_json = "1"

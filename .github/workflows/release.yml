@@ -78,13 +78,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97
       - shell: powershell
         run: Add-Content $env:GITHUB_PATH (Split-Path (rustup which cargo))
-      - run: cargo build --release --locked -p strategy_cli
+      - run: cargo build --release --locked -p strategy_cli -p game_client
       - name: Package
         shell: powershell
         run: |
           $name = "sim-strategy-$env:TAG-windows-x64"
           New-Item -ItemType Directory -Force $name | Out-Null
           Copy-Item "$env:CARGO_TARGET_DIR\release\strategy_cli.exe" $name
+          Copy-Item "$env:CARGO_TARGET_DIR\release\sim_strategy.exe" $name
           Compress-Archive -Path $name -DestinationPath "$name.zip" -Force
           Add-Content $env:GITHUB_ENV "ZIP=$name.zip"
       - name: Attach to the release
