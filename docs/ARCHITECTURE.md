@@ -27,7 +27,8 @@ sim-strategy/
 ├── deploy/windows/            # self-hosted CI runner setup for the owner's PC
 └── crates/
     ├── strategy_core/         # headless rules: SimWorld, SimCommand, map, nations, units, bots
-    └── strategy_cli/          # batch runner: speed and balance metrics, CSV output
+    ├── strategy_cli/          # batch runner: speed and balance metrics, CSV output
+    └── game_client/           # Bevy 0.20 frontend (binary sim_strategy): map, panels, turn loop
 ```
 
 ## 5. Phases
@@ -42,7 +43,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves (section 9) | Tech progression tests, TRL timings in batch metrics |
 | 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders (section 10) | Social metrics respond to policy in tests |
 | 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score (section 11) | Crisis tests, win and loss rates per strategy across 1,000 seeds |
-| 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette | Playable 1850 to 1950 game on Windows |
+| 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette (section 12) | Playable 1850 to 1950 game on Windows |
 
 ## 6. Batch runner
 
@@ -152,3 +153,15 @@ Each phase is verified with tests and the batch runner before the next starts.
 - **Bots**: each style has a green share (industrial 0.05 to balanced and social 0.15) and adds more green spending as warming passes one degree (half as much for the industrial style).
 - **Batch runner**: warming, floods, shortages and embargoes per game; shared win, climate collapse and time-out rates; per strategy the clean share, the share that flourished, the share that won, and the contribution score.
 - **Scenario setup**: `scenario_set_emissions` and `scenario_set_standing`, for tests and hand-made scenarios.
+
+## 12. Game client (Phase 7)
+
+`crates/game_client`, Bevy 0.20, binary `sim_strategy`. It owns a `SimWorld` (3 nations, 1850 to 1950), reads it after every turn and pushes `SimCommand`s; nothing in it changes the simulation directly.
+
+- **Map** (`hexmap.rs`): pointy-top hexes in one mesh with vertex colours, a soft painterly palette per terrain, owned land tinted with its nation's colour, borders drawn along shared edges, and markers rebuilt after each turn (capitals, deposits the player knows, mines, factories dimmed when idle, survey teams). Screen maths is `f32` and stays in the client.
+- **Camera** (`camera.rs`): WASD or arrows, or drag with the right or middle mouse button, to pan; one zoom step per wheel notch; left click selects a tile (ignored over panels).
+- **Display** (`display.rs`): laid out for a 1080-pixel-high window and scaled with its height (UI and world), so a 3440x1440 ultrawide or a 4K screen looks the same; the window opens maximised.
+- **Turn loop** (`game.rs`): you play the first nation. End turn (button, Enter or Space) sends your budget, the trade ministry's orders (`bots::assist_trade`) and, unless you sent the team yourself or turned it off, the survey ministry's (`bots::assist_survey`); bots play the other nations (`bots::play_turn_except`); then the turn resolves.
+- **Panels** (`ui.rs`), rebuilt when something changes. Left: your nation's numbers (treasury, output, needs, Gini, trust, unrest, warming, flood risk, clean energy, Flourishing streak, contribution), End turn, budget with plus and minus buttons (other shares adjust so the total stays 100%), research focus and pilot plants, this year's orders, auto-survey, and the selected tile (terrain, owner, survey result, mine or factory, Send survey team, Open mine, Build a factory of any unlocked kind). Right: the supply chain (stockpile, factories per kind with idle counts and missing inputs), all nations, crises in force, and the gazette (TRL milestones, floods, shortages, embargoes, Flourishing, the outcome).
+- **Seed**: a new map every launch; `SIM_STRATEGY_SEED=<n>` replays one.
+- **CI** builds the client in release on Windows and uploads `sim_strategy.exe` as a run artifact; releases add it to the zip.

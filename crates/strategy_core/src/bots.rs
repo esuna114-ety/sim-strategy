@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Budget, FactoryKind, Good, Knowledge, Nation, Side, SimCommand, SimWorld, TechId, TileId,
-    UnitKind, UnrestLevel,
+    Budget, FactoryKind, Good, Knowledge, Nation, NationId, Side, SimCommand, SimWorld, TechId,
+    TileId, UnitKind, UnrestLevel,
 };
 
 /// A fixed play style.
@@ -77,8 +77,17 @@ impl Strategy {
 /// Each nation's bot pushes its commands for the coming turn: its budget,
 /// where its survey teams go, and which deposits to mine.
 pub fn play_turn(world: &mut SimWorld, strategies: &[Strategy]) {
+    play_turn_except(world, strategies, None);
+}
+
+/// Like [`play_turn`], but the `human` nation's bot stays silent: a person
+/// plays it.
+pub fn play_turn_except(world: &mut SimWorld, strategies: &[Strategy], human: Option<NationId>) {
     let mut commands = Vec::new();
     for (nation, strategy) in world.nations().iter().zip(strategies) {
+        if Some(nation.id) == human {
+            continue;
+        }
         commands.push(SimCommand::SetBudget {
             nation: nation.id,
             budget: strategy.budget(nation, world.commons().warming),
@@ -269,6 +278,26 @@ fn factory_orders(
             kind,
         });
     }
+}
+
+/// The survey orders a bot would give `nation`'s survey teams this turn:
+/// an assistant for human players.
+pub fn assist_survey(world: &SimWorld, nation: NationId) -> Vec<SimCommand> {
+    let mut out = Vec::new();
+    if let Some(n) = world.nations().iter().find(|n| n.id == nation) {
+        survey_orders(world, n, &mut out);
+    }
+    out
+}
+
+/// The trade orders a bot would place for `nation` this turn: an assistant
+/// for human players who leave the exchange to their ministry.
+pub fn assist_trade(world: &SimWorld, nation: NationId) -> Vec<SimCommand> {
+    let mut out = Vec::new();
+    if let Some(n) = world.nations().iter().find(|n| n.id == nation) {
+        trade_orders(world, n, &mut out);
+    }
+    out
 }
 
 /// Buys what its factories and pilot plants lack and sells the surplus of

@@ -1,0 +1,19 @@
+[package]
+name = "game_client"
+description = "The Bevy frontend: a placeholder hex map, panels and the turn loop around strategy_core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sim_strategy"
+path = "src/main.rs"
+
+[dependencies]
+strategy_core.workspace = true
+bevy.workspace = true
+
+[lints]
+workspace = true
