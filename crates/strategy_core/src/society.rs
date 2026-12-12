@@ -231,6 +231,7 @@ mod tests {
                     research: 0.0,
                     social,
                     industry: 1.0 - social,
+                    green: 0.0,
                 });
                 assert!((s.bands.iter().sum::<f64>() - 1.0).abs() < 1e-9);
             }

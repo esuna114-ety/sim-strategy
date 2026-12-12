@@ -13,6 +13,7 @@ fn tech_heavy() -> Budget {
         research: 3.0,
         social: 1.0,
         industry: 0.0,
+        green: 0.0,
     }
 }
 
@@ -65,6 +66,7 @@ fn bad_budgets_are_made_safe_and_unknown_nations_ignored() {
             research: f64::NAN,
             social: -4.0,
             industry: f64::INFINITY,
+            green: 0.0,
         },
     });
     sim.push_command(SimCommand::SetBudget {
@@ -97,6 +99,7 @@ fn research_spending_builds_knowledge_and_cleans_output() {
                     research,
                     social: 0.3,
                     industry: 0.3,
+                    green: 0.0,
                 },
             });
             sim.end_turn();
@@ -119,6 +122,7 @@ fn social_spending_lowers_inequality() {
                 research: 0.1,
                 social: 0.8,
                 industry: 0.1,
+                green: 0.0,
             },
         });
         sim.end_turn();
@@ -169,11 +173,20 @@ fn commands_round_trip_through_serde() {
             nation: NationId(0),
             tech: strategy_core::TechId::Bessemer,
         },
+        SimCommand::Embargo {
+            nation: NationId(0),
+            target: NationId(1),
+            active: true,
+        },
     ] {
         let json = serde_json::to_string(&command).expect("serialise");
         let back: SimCommand = serde_json::from_str(&json).expect("deserialise");
         assert_eq!(back, command);
     }
+    // Saved games and scripts from before the green share still load.
+    let old = r#"{"research":1.0,"social":1.0,"industry":1.0}"#;
+    let budget: Budget = serde_json::from_str(old).expect("old budget");
+    assert_eq!(budget.green, 0.0);
 }
 
 /// Pins the full state after a seeded bot game. Must pass on Windows and
@@ -195,4 +208,4 @@ fn golden_run_is_identical_on_every_platform() {
     assert_eq!(sim.state_hash(), GOLDEN_HASH);
 }
 
-const GOLDEN_HASH: u64 = 0x557d_5ee2_9386_06c9;
+const GOLDEN_HASH: u64 = 0xd13d_3734_932b_3bc3;

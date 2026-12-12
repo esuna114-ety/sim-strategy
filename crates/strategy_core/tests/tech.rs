@@ -12,6 +12,7 @@ const LAB: Budget = Budget {
     research: 1.0,
     social: 0.0,
     industry: 0.0,
+    green: 0.0,
 };
 
 fn world(seed: u64) -> SimWorld {
@@ -129,6 +130,7 @@ fn no_research_budget_means_no_lab_progress() {
             research: 0.0,
             social: 1.0,
             industry: 1.0,
+            green: 0.0,
         },
     });
     sim.push_command(SimCommand::SetResearch {

@@ -18,24 +18,29 @@ pub struct Budget {
     pub research: f64,
     pub social: f64,
     pub industry: f64,
+    /// Clean energy and climate adaptation (dikes, flood defences).
+    #[serde(default)]
+    pub green: f64,
 }
 
 impl Budget {
     pub const EVEN: Self = Self {
-        research: 1.0 / 3.0,
-        social: 1.0 / 3.0,
-        industry: 1.0 / 3.0,
+        research: 0.25,
+        social: 0.25,
+        industry: 0.25,
+        green: 0.25,
     };
 
     /// The same split, made safe: finite, non-negative, summing to 1.
     pub fn normalised(self) -> Self {
         let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
-        let (r, s, i) = (
+        let (r, s, i, g) = (
             clean(self.research),
             clean(self.social),
             clean(self.industry),
+            clean(self.green),
         );
-        let total = r + s + i;
+        let total = r + s + i + g;
         if total <= 0.0 || !total.is_finite() {
             return Self::EVEN;
         }
@@ -43,6 +48,7 @@ impl Budget {
             research: r / total,
             social: s / total,
             industry: i / total,
+            green: g / total,
         }
     }
 }
@@ -92,4 +98,13 @@ pub enum SimCommand {
     /// treasury. It runs every turn its inputs are in stock and takes the
     /// technology to TRL 6.
     BuildPilot { nation: NationId, tech: TechId },
+    /// Starts (`active: true`) or lifts an embargo by `nation` on `target`:
+    /// no trade between the two either way. It costs the nation imposing it
+    /// trust and contribution score every turn it lasts. Only embargoes the
+    /// nation imposed itself can be lifted.
+    Embargo {
+        nation: NationId,
+        target: NationId,
+        active: bool,
+    },
 }

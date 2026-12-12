@@ -11,11 +11,13 @@ const SOCIAL: Budget = Budget {
     research: 0.0,
     social: 1.0,
     industry: 0.0,
+    green: 0.0,
 };
 const INDUSTRY: Budget = Budget {
     research: 0.0,
     social: 0.0,
     industry: 1.0,
+    green: 0.0,
 };
 const EQUAL: [f64; BANDS] = [0.2; BANDS];
 
@@ -94,6 +96,7 @@ fn unmet_needs_waste_talent_and_slow_research() {
                 research: 1.0,
                 social: 0.0,
                 industry: 0.0,
+                green: 0.0,
             },
         );
         sim.push_command(SimCommand::SetResearch {
@@ -138,6 +141,7 @@ fn inequality_builds_unrest_over_years_and_concessions_calm_it() {
             research: 0.0,
             social: 0.6,
             industry: 0.4,
+            green: 0.0,
         },
     );
     for _ in 0..80 {
@@ -198,11 +202,11 @@ fn every_bot_style_gives_ground_once_riots_break_out() {
     let mut n = *nation(&sim);
     n.society.level = UnrestLevel::Riots;
     for s in Strategy::ALL {
-        let b = s.budget(&n).normalised();
+        let b = s.budget(&n, 0.0);
         assert!(b.social > b.industry && b.social > b.research, "{s:?}");
     }
     n.society.level = UnrestLevel::Calm;
-    let industrial = Strategy::Industrial.budget(&n).normalised();
+    let industrial = Strategy::Industrial.budget(&n, 0.0);
     assert!(industrial.industry > industrial.social);
 }
 
