@@ -4,7 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Budget, FactoryKind, Good, Knowledge, Nation, Side, SimCommand, SimWorld, TileId, UnitKind,
+    Budget, FactoryKind, Good, Knowledge, Nation, Side, SimCommand, SimWorld, TechId, TileId,
+    UnitKind,
 };
 
 /// A fixed play style.
@@ -76,6 +77,7 @@ pub fn play_turn(world: &mut SimWorld, strategies: &[Strategy]) {
         });
         survey_orders(world, nation, &mut commands);
         mine_orders(world, nation, &mut commands);
+        research_orders(world, nation, &mut commands);
         factory_orders(world, nation, *strategy, &mut commands);
         trade_orders(world, nation, &mut commands);
     }
@@ -134,7 +136,7 @@ fn survey_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
 }
 
 /// One more mine every five years, on own land, favouring big deposits of
-/// resources the nation holds little of.
+/// resources its factories need and it holds little of.
 fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
     let owned = world
         .mines()
@@ -146,6 +148,7 @@ fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
         return;
     }
     let map = world.map();
+    let need = input_needs(world, nation);
     let mut best: Option<(f64, TileId)> = None;
     for &t in world.discoveries(nation.id) {
         let Knowledge::Deposit {
@@ -161,9 +164,10 @@ fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
         {
             continue;
         }
-        // Big deposits of what it holds little of come first.
-        let held = nation.stock[Good::from(resource).index()];
-        let score = (low + high) / 2.0 / (1.0 + held);
+        // Big deposits of what its factories need and it holds little of
+        // come first.
+        let good = Good::from(resource).index();
+        let score = (low + high) / 2.0 * (1.0 + need[good]) / (1.0 + nation.stock[good]);
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, t));
         }
@@ -176,9 +180,41 @@ fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
     }
 }
 
-/// Builds the telegraph chain step by step: the kind it has fewest of next
-/// (chain order breaks ties), on the free owned tile nearest the capital,
-/// and only while most of its factories are busy.
+/// Keeps lab research on the technology closest to TRL 3 (least research
+/// left, tech order breaks ties), and builds a pilot plant for a technology
+/// waiting at TRL 3 once the treasury can spare it.
+fn research_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
+    let Some(tech) = world.tech(nation.id) else {
+        return;
+    };
+    let left = |t: TechId| {
+        let p = tech.get(t);
+        t.info().lab_cost * (3.0 - f64::from(p.trl)) / 3.0 - p.progress
+    };
+    let focus = TechId::ALL
+        .into_iter()
+        .filter(|&t| tech.can_research(t))
+        .min_by(|&a, &b| left(a).total_cmp(&left(b)).then(a.cmp(&b)));
+    if focus != tech.focus {
+        out.push(SimCommand::SetResearch {
+            nation: nation.id,
+            tech: focus,
+        });
+    }
+    if let Some(t) = TechId::ALL.into_iter().find(|&t| {
+        let p = tech.get(t);
+        p.trl == 3 && !p.pilot && nation.treasury >= t.info().pilot_cost + 10.0
+    }) {
+        out.push(SimCommand::BuildPilot {
+            nation: nation.id,
+            tech: t,
+        });
+    }
+}
+
+/// Builds its production chains step by step: the unlocked kind it has
+/// fewest of next (chain order breaks ties), skipping kinds that already sit
+/// idle, on the free owned tile nearest the capital.
 fn factory_orders(
     world: &SimWorld,
     nation: &Nation,
@@ -191,14 +227,17 @@ fn factory_orders(
         .filter(|f| f.owner == nation.id)
         .collect();
     let allowed = usize::from((world.year() - crate::START_YEAR) / strategy.factory_interval()) + 1;
-    // Grow only while the chain mostly keeps up: no new factory while half
-    // or more of them sit idle.
-    let idle = owned.iter().filter(|f| f.last_runs < 0.5).count();
-    if owned.len() >= allowed || (!owned.is_empty() && 2 * idle >= owned.len()) {
+    if owned.len() >= allowed {
         return;
     }
+    let Some(tech) = world.tech(nation.id) else {
+        return;
+    };
     let Some(kind) = FactoryKind::ALL
         .iter()
+        .filter(|k| tech.allows(**k))
+        // No more of a kind that already sits idle for want of inputs.
+        .filter(|k| !owned.iter().any(|f| f.kind == **k && f.last_runs < 0.5))
         .min_by_key(|k| owned.iter().filter(|f| f.kind == **k).count())
         .copied()
     else {
@@ -224,25 +263,19 @@ fn factory_orders(
     }
 }
 
-/// Buys what its factories lack and sells raw resources they don't need.
+/// Buys what its factories and pilot plants lack and sells the surplus of
+/// everything but final goods.
 fn trade_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
-    let mut need = [0.0; Good::COUNT];
-    for f in world.factories().iter().filter(|f| f.owner == nation.id) {
-        for &(good, qty) in f.kind.recipe().inputs {
-            need[good.index()] += qty;
-        }
-    }
+    let need = input_needs(world, nation);
     for good in Good::ALL {
-        if good == Good::TelegraphLine {
+        if good.is_final() {
             continue;
         }
         let (n, stock) = (need[good.index()], nation.stock[good.index()]);
         let buy = if stock < 2.0 * n { n } else { 0.0 };
-        let sell = if good.is_raw() {
-            (stock - 3.0 * n).max(0.0)
-        } else {
-            0.0
-        };
+        // Surplus beyond three turns of need goes on sale, intermediate
+        // goods included (others' pilot plants and factories need them).
+        let sell = (stock - 3.0 * n).max(0.0);
         for (side, amount) in [(Side::Buy, buy), (Side::Sell, sell)] {
             let current = world
                 .orders()
@@ -259,4 +292,22 @@ fn trade_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
             }
         }
     }
+}
+
+/// What one turn of its factories and pilot plants consumes, per good.
+fn input_needs(world: &SimWorld, nation: &Nation) -> [f64; Good::COUNT] {
+    let mut need = [0.0; Good::COUNT];
+    for f in world.factories().iter().filter(|f| f.owner == nation.id) {
+        for &(good, qty) in f.kind.recipe().inputs {
+            need[good.index()] += qty;
+        }
+    }
+    if let Some(tech) = world.tech(nation.id) {
+        for t in TechId::ALL.into_iter().filter(|&t| tech.get(t).pilot) {
+            for &(good, qty) in t.info().pilot_inputs {
+                need[good.index()] += qty;
+            }
+        }
+    }
+    need
 }
