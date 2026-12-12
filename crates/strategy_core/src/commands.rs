@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::NationId;
+use crate::economy::{FactoryKind, Good, Side};
 use crate::map::TileId;
 use crate::survey::UnitId;
 
@@ -64,4 +65,19 @@ pub enum SimCommand {
     /// Opens a mine on an owned tile the nation has surveyed and found a
     /// deposit on. One mine per tile.
     BuildMine { nation: NationId, tile: TileId },
+    /// Builds a factory on an owned land tile with no mine or factory, paid
+    /// from the treasury.
+    BuildFactory {
+        nation: NationId,
+        tile: TileId,
+        kind: FactoryKind,
+    },
+    /// Places or replaces the nation's standing order to buy or sell up to
+    /// `amount` of a good each turn. 0 (or a bad number) cancels it.
+    SetOrder {
+        nation: NationId,
+        good: Good,
+        side: Side,
+        amount: f64,
+    },
 }

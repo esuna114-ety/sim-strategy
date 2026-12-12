@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use strategy_core::bots::{self, Strategy};
-use strategy_core::{Archetype, END_YEAR, Knowledge, Resource, SimConfig, SimWorld};
+use strategy_core::{Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld};
 
 struct Args {
     games: u64,
@@ -80,6 +80,9 @@ struct NationResult {
     knowledge: f64,
     carbon_intensity: f64,
     mined: f64,
+    factories: f64,
+    telegraph: f64,
+    treasury: f64,
 }
 
 /// One game's results.
@@ -93,6 +96,9 @@ struct GameResult {
     found: f64,
     mines: f64,
     depleted: f64,
+    trade_value: f64,
+    factory_turns: f64,
+    idle_factory_turns: f64,
     nations: Vec<NationResult>,
 }
 
@@ -109,11 +115,22 @@ fn play(args: &Args, game: u64) -> GameResult {
     let strategies: Vec<Strategy> = (0..u64::from(args.nations))
         .map(|i| Strategy::ALL[((i + game) % Strategy::ALL.len() as u64) as usize])
         .collect();
-    let mut turns = 0;
+    let (mut turns, mut trade_value, mut factory_turns, mut idle) = (0, 0.0, 0.0, 0.0);
     while !sim.is_over() {
         bots::play_turn(&mut sim, &strategies);
         sim.end_turn();
         turns += 1;
+        trade_value += sim
+            .last_trades()
+            .iter()
+            .map(|t| t.amount * t.price)
+            .sum::<f64>();
+        factory_turns += sim.factories().len() as f64;
+        idle += sim
+            .factories()
+            .iter()
+            .filter(|f| f.last_runs <= 0.0)
+            .count() as f64;
     }
 
     let map = sim.map();
@@ -146,6 +163,9 @@ fn play(args: &Args, game: u64) -> GameResult {
         found,
         mines: sim.mines().len() as f64,
         depleted: depleted as f64,
+        trade_value,
+        factory_turns,
+        idle_factory_turns: idle,
         nations: sim
             .nations()
             .iter()
@@ -160,6 +180,9 @@ fn play(args: &Args, game: u64) -> GameResult {
                 knowledge: n.knowledge,
                 carbon_intensity: n.carbon_intensity,
                 mined: Resource::ALL.iter().map(|r| n.stock[r.index()]).sum(),
+                factories: sim.factories().iter().filter(|f| f.owner == n.id).count() as f64,
+                telegraph: n.stock[Good::TelegraphLine.index()],
+                treasury: n.treasury,
             })
             .collect(),
     }
@@ -190,6 +213,8 @@ struct Totals {
     inequality: f64,
     knowledge: f64,
     mined: f64,
+    factories: f64,
+    telegraph: f64,
 }
 
 fn main() -> ExitCode {
@@ -210,12 +235,13 @@ fn main() -> ExitCode {
     }
 
     let mut csv = String::from(
-        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined\n",
+        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury\n",
     );
     let mut totals: Vec<Totals> = Strategy::ALL.iter().map(|_| Totals::default()).collect();
     let (mut turns, mut emissions) = (0u64, 0.0);
     let (mut land, mut regions, mut deposits, mut found, mut mines, mut depleted) =
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut trade_value, mut factory_turns, mut idle) = (0.0, 0.0, 0.0);
     for g in &results {
         turns += g.turns;
         emissions += g.emissions;
@@ -225,6 +251,9 @@ fn main() -> ExitCode {
         found += g.found;
         mines += g.mines;
         depleted += g.depleted;
+        trade_value += g.trade_value;
+        factory_turns += g.factory_turns;
+        idle += g.idle_factory_turns;
         for n in &g.nations {
             let i = Strategy::ALL
                 .iter()
@@ -236,10 +265,12 @@ fn main() -> ExitCode {
             t.inequality += n.inequality;
             t.knowledge += n.knowledge;
             t.mined += n.mined;
+            t.factories += n.factories;
+            t.telegraph += n.telegraph;
             if args.csv.is_some() {
                 let _ = writeln!(
                     csv,
-                    "{},{},{:?},{},{},{},{},{},{},{}",
+                    "{},{},{:?},{},{},{},{},{},{},{},{},{},{}",
                     g.seed,
                     n.nation,
                     n.archetype,
@@ -249,7 +280,10 @@ fn main() -> ExitCode {
                     n.education,
                     n.knowledge,
                     n.carbon_intensity,
-                    n.mined
+                    n.mined,
+                    n.factories,
+                    n.telegraph,
+                    n.treasury
                 );
             }
         }
@@ -279,23 +313,32 @@ fn main() -> ExitCode {
         depleted / games
     );
     println!(
+        "economy per game: trade worth {:.0}, factories idle {:.0}% of the time",
+        trade_value / games,
+        100.0 * idle / factory_turns.max(1.0)
+    );
+    println!(
         "mean cumulative emissions per game: {:.1}",
         emissions / games
     );
-    println!("strategy       nations  output/person  inequality  knowledge   mined");
+    println!(
+        "strategy       nations  output/person  inequality  knowledge   mined  factories  telegraph"
+    );
     for (s, t) in Strategy::ALL.iter().zip(&totals) {
         if t.nations == 0 {
             continue;
         }
         let k = t.nations as f64;
         println!(
-            "{:<13} {:>8} {:>14.2} {:>11.3} {:>10.1} {:>7.1}",
+            "{:<13} {:>8} {:>14.2} {:>11.3} {:>10.1} {:>7.1} {:>10.1} {:>10.1}",
             s.name(),
             t.nations,
             t.output / k,
             t.inequality / k,
             t.knowledge / k,
-            t.mined / k
+            t.mined / k,
+            t.factories / k,
+            t.telegraph / k
         );
     }
 

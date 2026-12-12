@@ -124,7 +124,7 @@ pub struct Map {
 }
 
 /// Owned land around each capital, in steps.
-pub const TERRITORY_RADIUS: u32 = 4;
+pub const TERRITORY_RADIUS: u32 = 6;
 /// Share of tiles that are ocean.
 const OCEAN_SHARE: f64 = 0.4;
 
@@ -459,7 +459,7 @@ pub(crate) fn generate(
             }
             pick -= weights[r.index()];
         }
-        let mut size = 20.0 + rng.random_range(0.0..80.0);
+        let mut size = 100.0 + rng.random_range(0.0..400.0);
         if is_rich(resource) {
             size *= 1.5;
         }

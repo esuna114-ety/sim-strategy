@@ -180,4 +180,4 @@ fn golden_run_is_identical_on_every_platform() {
     assert_eq!(sim.state_hash(), GOLDEN_HASH);
 }
 
-const GOLDEN_HASH: u64 = 0xe3ea_81e2_713a_8cb7;
+const GOLDEN_HASH: u64 = 0x97ed_d77d_1d49_6c9d;

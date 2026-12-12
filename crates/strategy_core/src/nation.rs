@@ -5,11 +5,17 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::Budget;
+use crate::economy::Good;
 use crate::hash::Fnv1a;
 use crate::map::{Resource, TileId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NationId(pub u8);
+
+/// Money every nation starts with.
+pub const STARTING_TREASURY: f64 = 60.0;
+/// Share of yearly output that flows into the treasury.
+pub const TAX_SHARE: f64 = 0.1;
 
 /// Which way a starting nation leans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -54,8 +60,11 @@ pub struct Nation {
     pub rich_in: [Option<Resource>; 2],
     /// Where its capital stands.
     pub capital: TileId,
-    /// Raw resources extracted and not yet used, by `Resource::index`.
-    pub stock: [f64; Resource::COUNT],
+    /// The national stockpile of every good, by `Good::index` (raw
+    /// resources share their `Resource::index`).
+    pub stock: [f64; Good::COUNT],
+    /// Money for building and buying, in treasury units.
+    pub treasury: f64,
 }
 
 impl Nation {
@@ -104,8 +113,14 @@ impl Nation {
             emissions: 0.0,
             rich_in,
             capital,
-            stock: [0.0; Resource::COUNT],
+            stock: [0.0; Good::COUNT],
+            treasury: STARTING_TREASURY,
         }
+    }
+
+    /// Yearly output: people times output per person.
+    pub fn output(&self) -> f64 {
+        self.population * self.output_per_person
     }
 
     /// The talent pool: educated people, held back by inequality.
@@ -136,5 +151,6 @@ impl Nation {
         for v in self.stock {
             h.f64(v);
         }
+        h.f64(self.treasury);
     }
 }
