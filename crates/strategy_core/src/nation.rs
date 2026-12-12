@@ -1,4 +1,4 @@
-//! A nation and its placeholder Phase 1 metrics.
+//! A nation: its economy, society and stockpile.
 
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
@@ -8,6 +8,7 @@ use crate::Budget;
 use crate::economy::Good;
 use crate::hash::Fnv1a;
 use crate::map::{Resource, TileId};
+use crate::society::{BANDS, Society};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NationId(pub u8);
@@ -45,10 +46,14 @@ pub struct Nation {
     pub population: f64,
     /// Output per person, placeholder units.
     pub output_per_person: f64,
-    /// Wealth inequality as a Gini-like index, 0 (equal) to 1.
+    /// Wealth inequality: the Gini index of the income bands in `society`,
+    /// 0 (equal) to 0.8.
     pub inequality: f64,
-    /// Share of people with education, 0 to 1. Feeds the talent pool.
+    /// Share of people with education, 0 to 1. Feeds the talent pool, and
+    /// cannot outgrow basic-needs coverage for long.
     pub education: f64,
+    /// Income bands, basic needs, trust and unrest.
+    pub society: Society,
     /// Accumulated knowledge. Lowers the carbon intensity of output.
     pub knowledge: f64,
     /// Emissions per unit of output.
@@ -95,19 +100,23 @@ impl Nation {
         rng: &mut ChaCha8Rng,
     ) -> Self {
         // Archetype leanings, then a little seeded variety.
-        let (inequality, education, output) = match archetype {
-            Archetype::Social => (0.32, 0.30, 0.9),
-            Archetype::Tech => (0.48, 0.22, 1.1),
-            Archetype::Resource => (0.55, 0.12, 1.0),
+        let (bands, education, output): ([f64; BANDS], f64, f64) = match archetype {
+            Archetype::Social => ([0.09, 0.14, 0.18, 0.24, 0.35], 0.30, 0.9),
+            Archetype::Tech => ([0.06, 0.11, 0.16, 0.23, 0.44], 0.22, 1.1),
+            Archetype::Resource => ([0.05, 0.09, 0.14, 0.22, 0.50], 0.12, 1.0),
         };
+        let mut society = Society::starting(bands);
+        let output_per_person = output * (0.9 + rng.random_range(0.0..0.2));
+        society.update_coverage(output_per_person, Budget::EVEN);
         Self {
             id,
             archetype,
             budget: Budget::EVEN,
             population: 10.0 + rng.random_range(0.0..20.0),
-            output_per_person: output * (0.9 + rng.random_range(0.0..0.2)),
-            inequality,
+            output_per_person,
+            inequality: society.gini(),
             education,
+            society,
             knowledge: 0.0,
             carbon_intensity: 1.0,
             emissions: 0.0,
@@ -123,9 +132,10 @@ impl Nation {
         self.population * self.output_per_person
     }
 
-    /// The talent pool: educated people, held back by inequality.
+    /// The talent pool: educated people whose basic needs are met. Unmet
+    /// needs in the poorer bands waste talent.
     pub fn talent(&self) -> f64 {
-        self.population * self.education * (1.0 - self.inequality)
+        self.population * self.education * self.society.mean_coverage()
     }
 
     pub(crate) fn hash_into(&self, h: &mut Fnv1a) {
@@ -144,6 +154,7 @@ impl Nation {
         ] {
             h.f64(v);
         }
+        self.society.hash_into(h);
         for r in self.rich_in {
             h.u64(r.map_or(u64::MAX, |r| r as u64));
         }

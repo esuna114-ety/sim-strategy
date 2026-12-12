@@ -202,7 +202,8 @@ pub(crate) fn survey_around(s: &mut State, nation: NationId, centre: TileId) {
 pub(crate) fn run_turn(s: &mut State) {
     mining(s);
     for n in s.nations.iter_mut() {
-        n.treasury += TAX_SHARE * n.output();
+        // Trust raises compliance: full taxes at trust 0.5.
+        n.treasury += TAX_SHARE * n.output() * (0.75 + 0.5 * n.society.trust);
     }
     exchange(s);
     pilots(s);
@@ -308,7 +309,7 @@ fn production(s: &mut State) {
             .inputs
             .iter()
             .map(|&(good, qty)| n.stock[good.index()] / (qty * factor))
-            .fold(RUNS_PER_TURN, f64::min)
+            .fold(RUNS_PER_TURN * n.society.level.work_factor(), f64::min)
             .max(0.0);
         for &(good, qty) in recipe.inputs {
             n.stock[good.index()] = (n.stock[good.index()] - runs * qty * factor).max(0.0);
@@ -381,7 +382,10 @@ fn lab_research(s: &mut State) {
             tech.focus = None;
             continue;
         }
-        let mut points = RESEARCH_SPEED * n.budget.research * n.talent().max(0.0).sqrt();
+        let mut points = RESEARCH_SPEED
+            * n.budget.research
+            * n.talent().max(0.0).sqrt()
+            * n.society.level.research_factor();
         // Others have deployed it (it cannot be deployed here: TRL < 3).
         if deployed_by[focus.index()] > 0 {
             points *= SPILLOVER;
@@ -400,22 +404,35 @@ fn lab_research(s: &mut State) {
     }
 }
 
-/// Social spending spreads wealth and education; industry concentrates wealth.
+/// Society, in order: the budget moves the income bands, coverage follows
+/// income and public services, education drifts towards coverage (only
+/// people with their needs met can study), population grows faster when
+/// needs are met and slower with education, then trust and unrest update.
 fn society(n: &mut Nation) {
     let b = n.budget;
-    n.inequality = (n.inequality + 0.006 * b.industry - 0.012 * b.social).clamp(0.15, 0.85);
-    n.education = (n.education + 0.01 * b.social * (1.0 - n.education)).clamp(0.0, 1.0);
-    n.population *= 1.0 + 0.004 + 0.006 * n.education;
+    let soc = &mut n.society;
+    soc.redistribute(b);
+    soc.update_coverage(n.output_per_person, b);
+    let coverage = soc.mean_coverage();
+    n.inequality = soc.gini();
+    n.education = (n.education + 0.02 * b.social * (coverage - n.education).max(0.0)
+        - 0.01 * (n.education - coverage).max(0.0))
+    .clamp(0.0, 1.0);
+    n.population *= 1.0 + 0.002 + 0.008 * coverage - 0.004 * n.education;
+    soc.update_mood();
 }
 
-/// Research turns talent into knowledge, with diminishing returns.
+/// Research turns talent into knowledge, with diminishing returns; unrest
+/// disrupts it.
 fn research(n: &mut Nation) {
-    n.knowledge += n.budget.research * n.talent().sqrt();
+    n.knowledge +=
+        n.budget.research * n.talent().max(0.0).sqrt() * n.society.level.research_factor();
     // Knowledge makes output cleaner, down to a floor.
     n.carbon_intensity = (1.0 / (1.0 + 0.01 * n.knowledge)).max(0.05);
 }
 
-/// Industry grows output; a small seeded shock each year adds variety.
+/// Industry grows output; a small seeded shock each year adds variety;
+/// unrest holds it back.
 fn economy(n: &mut Nation, rng: &mut rand_chacha::ChaCha8Rng) {
     let shock = rng.random_range(-0.01..0.01);
     // Infrastructure (telegraph lines, steel, batteries, telephones,
@@ -425,10 +442,13 @@ fn economy(n: &mut Nation, rng: &mut rand_chacha::ChaCha8Rng) {
         .map(|g| n.stock[g.index()] * g.infrastructure_weight())
         .sum();
     let growth = 0.004
-        + 0.02 * n.budget.industry
-        + 0.0002 * n.knowledge.sqrt()
+        // Industry grows output as far as domestic demand allows: wealth
+        // held at the top is saved rather than spent.
+        + 0.02 * n.budget.industry * (1.0 - n.inequality)
+        + 0.0004 * n.knowledge.sqrt()
         + 0.0005 * infrastructure.sqrt()
-        + shock;
+        + shock
+        - n.society.level.growth_penalty();
     n.output_per_person = (n.output_per_person * (1.0 + growth)).max(0.01);
     n.emissions = n.population * n.output_per_person * n.carbon_intensity * 0.01;
 }

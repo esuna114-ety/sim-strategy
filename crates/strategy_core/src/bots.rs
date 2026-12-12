@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Budget, FactoryKind, Good, Knowledge, Nation, Side, SimCommand, SimWorld, TechId, TileId,
-    UnitKind,
+    UnitKind, UnrestLevel,
 };
 
 /// A fixed play style.
@@ -43,13 +43,18 @@ impl Strategy {
         }
     }
 
-    /// This turn's budget for a nation.
+    /// This turn's budget for a nation: its style, unless riots force
+    /// concessions.
     pub fn budget(self, nation: &Nation) -> Budget {
         let b = |research, social, industry| Budget {
             research,
             social,
             industry,
         };
+        // Every government gives ground once riots break out.
+        if nation.society.level >= UnrestLevel::Riots {
+            return b(0.2, 0.6, 0.2);
+        }
         match self {
             Self::Balanced => {
                 // Leans social when inequality runs high.

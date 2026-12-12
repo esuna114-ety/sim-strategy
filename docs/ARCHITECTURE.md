@@ -40,7 +40,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | 2 | Map: hex grid (axial coordinates) grouped into regions, surface and hidden subsurface layers, seeded generation with per-nation resource bias, survey units, mines and depletion (section 7) | Generation and survey tests, map stats in the batch runner |
 | 3 | Goods and supply chains: goods, recipes, factories, stockpiles, treasury, trade between nations; one flagship chain end to end (telegraph) (section 8) | A chain produces from mine to final good in a headless test |
 | 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves (section 9) | Tech progression tests, TRL timings in batch metrics |
-| 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders | Social metrics respond to policy in tests |
+| 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders (section 10) | Social metrics respond to policy in tests |
 | 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score | Crisis tests, win and loss rates per strategy across 1,000 seeds |
 | 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette | Playable 1850 to 1950 game on Windows |
 
@@ -109,3 +109,27 @@ Each phase is verified with tests and the batch runner before the next starts.
 - **Bots** research the technology with the least lab work left, build a pilot when the treasury allows, buy pilot inputs, sell any non-final surplus, mine what their factories need, and skip factory kinds that already sit idle.
 - **Batch runner** prints, per technology, the share of nations reaching TRL 3, 6 and 9 and the mean year they did; the CSV adds each nation's final TRLs.
 - **Scenario setup**: `SimWorld::scenario_set_trl` is for tests and hand-made scenarios.
+
+## 10. Society (Phase 5)
+
+`society.rs`; each nation has a `Society`. It replaces the Phase 1 placeholder inequality and talent rules.
+
+- **Income bands**: five equal-sized bands (quintiles), each with a share of national output (summing to 1). Social spending pulls the shares towards equal (3% of the gap per turn at a fully social budget); industrial spending pulls them towards a Gilded Age profile (2/4/8/16/70%, 1.5% per turn). `inequality` is the Gini index of the bands (0 to 0.8). Archetypes start at Gini 0.25 (social), 0.35 (tech), 0.41 (resource).
+- **Basic needs**: a band's coverage is its income per person plus public services (30% of output per person x social share, the same for everyone), divided by the basic need of 0.8, capped at 1. Coverage is absolute: growth eventually covers everyone, but a poor, concentrated nation leaves its poorest band without.
+- **Education** drifts up towards mean coverage with social spending, and falls back if coverage drops below it. **Talent** = population x education x mean coverage, so unmet needs waste talent and slow research. **Population** grows faster when needs are met and slower with education (demographic transition).
+- **Trust** (0 to 1, starts 0.5) rises with coverage above 0.7, falls with Gini above 0.35 and during riots. Taxes are x(0.75 + 0.5 x trust).
+- **Unrest**: pressure = unmet needs + 3 x (Gini − 0.35 if above) + 0.5 x (0.5 − trust). The unrest score follows the pressure by 20% a turn, so unrest builds and calms over years. The ladder:
+
+| Rung | Score from | Research | Growth | Factory work |
+| --- | --- | --- | --- | --- |
+| Calm | 0 | x1 | | 100% |
+| Grumbling | 0.15 | x0.85 | −0.3% | 100% |
+| Strikes | 0.3 | x0.7 | −0.6% | 80% |
+| Riots | 0.45 | x0.55 | −0.9% | 60% |
+| Uprising | 0.6 | x0.4 | −1.2% | 30% |
+
+- **Growth** from industry is now limited by domestic demand: x(1 − Gini), since wealth held at the top is saved rather than spent. Knowledge counts twice as much as before (0.0004 x sqrt).
+- **Bots**: every style switches to a social-heavy budget while riots last.
+- **Batch runner**: per strategy, mean coverage, trust and years spent at strikes or worse; the CSV adds them per nation.
+- **Scenario setup**: `SimWorld::scenario_set_society` sets bands and output per person, for tests and hand-made scenarios.
+- **Turn order** within the society step: bands, coverage, education, population, trust and unrest; then research and growth use the new unrest rung.
