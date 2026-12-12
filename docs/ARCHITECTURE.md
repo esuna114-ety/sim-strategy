@@ -39,7 +39,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | 1 | Skeleton: `SimWorld`, seeded RNG, command queue, 1850 to 2100 turn clock, placeholder economy (output, inequality, education, knowledge, emissions), shared emissions commons, bot strategies, batch runner, CI and runners | Tests, golden hash on Windows and Linux, batch benchmark in CI |
 | 2 | Map: hex grid (axial coordinates) grouped into regions, surface and hidden subsurface layers, seeded generation with per-nation resource bias, survey units, mines and depletion (section 7) | Generation and survey tests, map stats in the batch runner |
 | 3 | Goods and supply chains: goods, recipes, factories, stockpiles, treasury, trade between nations; one flagship chain end to end (telegraph) (section 8) | A chain produces from mine to final good in a headless test |
-| 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves | Tech progression tests, TRL timings in batch metrics |
+| 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves (section 9) | Tech progression tests, TRL timings in batch metrics |
 | 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders | Social metrics respond to policy in tests |
 | 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score | Crisis tests, win and loss rates per strategy across 1,000 seeds |
 | 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette | Playable 1850 to 1950 game on Windows |
@@ -70,6 +70,42 @@ Each phase is verified with tests and the batch runner before the next starts.
 
 - **Treasury**: every nation earns 10% of its yearly output; it pays for factories and purchases.
 - **Exchange**: nations keep standing buy and sell orders (one per good and side). Each turn, good by good, buyers and sellers in nation order are matched at fixed base prices; a seller never sells more than it holds, a buyer never spends more than it has, and nobody trades with itself. Every fill is recorded as seller, buyer, good, amount and price, so embargoes (Phase 6) can block pairs of nations and prices can become dynamic later.
-- **Telegraph line** held by a nation adds a little to its output growth.
-- **Turn order**: mining, taxes, exchange, production, society, research, economy, commons.
+- **Infrastructure** held by a nation (telegraph line, steel, batteries, telephones, radios, each with a weight) adds a little to its output growth.
+- **Turn order**: mining, taxes, exchange, pilot plants, production, society, research, economy, lab research, commons.
 - **Scenario setup**: `SimWorld::scenario_set_stock` and `scenario_set_treasury` exist for tests and hand-made scenarios only; players change stocks through mines, factories and trade.
+
+## 9. Technology (Phase 4)
+
+`tech.rs` holds the tree; each nation has a `NationTech` (research focus plus a `TechProgress` per technology). Every technology climbs TRL 1 to 9 in three bands, each driven by something different, so a nation can be strong in science and weak in industry, or the reverse:
+
+| Band | TRL | Driven by | Command |
+| --- | --- | --- | --- |
+| Lab | 1 to 3 | Research points: `RESEARCH_SPEED` (2.5) x research budget x sqrt(talent), spent on the focus, a third of the lab cost per level. x4/3 once another nation has deployed it (TRL 7+). | `SetResearch` (prerequisites at TRL 3+) |
+| Pilot | 4 to 6 | A pilot plant paid from the treasury, consuming its inputs every turn it runs; 3 running turns per level. Closes at TRL 6. | `BuildPilot` (at TRL 3) |
+| Deployment | 7 to 9 | Cumulative output of the technology's product in the nation's own factories since TRL 6: 3, 12 and 40 units. | Build factories (allowed from TRL 6) |
+
+**Learning curve**: each doubling of a technology's cumulative output past 10 units multiplies the inputs per run of the factories it unlocks by 0.85, down to 0.5. The 1850 technologies count from the start.
+
+| Domain | Technology (real year) | Prerequisites | Lab | Pilot (cost, inputs per turn) | Effect |
+| --- | --- | --- | --- | --- | --- |
+| Energy storage | Daniell cell (1836) | 1850 start, TRL 9 | | | Cell works |
+| | Lead-acid battery (1859) | Daniell cell | 8 | 20; 1 lead | Lead-acid works |
+| | Nickel-iron battery (1901) | Lead-acid, Bessemer | 30 | 40; 0.5 nickel, 0.5 steel | Nickel-iron works |
+| Steel | Puddling furnace (1784) | 1850 start, TRL 9 | | | Iron works |
+| | Bessemer converter (1856) | Puddling | 6 | 25; 1 pig iron | Steel works |
+| | Open-hearth furnace (1865) | Bessemer | 12 | 30; 1 pig iron, 0.5 coal | Steel works make x1.25 (from TRL 7) |
+| Communication | Electric telegraph (1837) | 1850 start, TRL 9 | | | Wire mill, telegraph works |
+| | Telephone (1876) | Telegraph | 16 | 30; 0.5 wire, 0.5 cell | Telephone works |
+| | Radio (1895) | Telephone, lead-acid | 36 | 45; 0.5 wire, 0.5 lead-acid battery | Radio works |
+
+| New factory | Takes per run | Makes | Cost |
+| --- | --- | --- | --- |
+| Steel works | 1 pig iron, 1 coal | 1 steel | 35 |
+| Lead-acid works | 3 lead | 1 lead-acid battery | 30 |
+| Nickel-iron works | 1 nickel, 1 steel | 1 nickel-iron battery | 40 |
+| Telephone works | 1 copper wire, 1 cell, 0.5 pig iron | 1 telephone set | 40 |
+| Radio works | 1 copper wire, 1 lead-acid battery, 1 steel | 1 radio set | 50 |
+
+- **Bots** research the technology with the least lab work left, build a pilot when the treasury allows, buy pilot inputs, sell any non-final surplus, mine what their factories need, and skip factory kinds that already sit idle.
+- **Batch runner** prints, per technology, the share of nations reaching TRL 3, 6 and 9 and the mean year they did; the CSV adds each nation's final TRLs.
+- **Scenario setup**: `SimWorld::scenario_set_trl` is for tests and hand-made scenarios.

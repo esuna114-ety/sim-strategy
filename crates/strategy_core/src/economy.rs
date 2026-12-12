@@ -3,12 +3,14 @@
 //! Phase 3 keeps logistics simple: each nation has one national stockpile,
 //! factories draw from it and add to it, and nations trade through standing
 //! orders on one exchange at fixed base prices. Every trade records who sold
-//! to whom, so embargoes (Phase 6) can block pairs of nations.
+//! to whom, so embargoes (Phase 6) can block pairs of nations. Phase 4 adds
+//! the goods and factories that technologies unlock.
 
 use serde::{Deserialize, Serialize};
 
 use crate::map::{Resource, TileId};
 use crate::nation::NationId;
+use crate::tech::TechId;
 
 /// Every good. The first six are the raw resources, in `Resource` order, so
 /// `Good::from(resource).index() == resource.index()`.
@@ -28,10 +30,20 @@ pub enum Good {
     ZincCopperCell,
     /// A stretch of telegraph line: wire on iron fittings, powered by cells.
     TelegraphLine,
+    /// Bessemer or open-hearth steel.
+    Steel,
+    /// Rechargeable lead-acid batteries (energy storage tier 2).
+    LeadAcidBattery,
+    /// Nickel-iron batteries (energy storage tier 3): long-lived, robust.
+    NickelIronBattery,
+    /// Telephone sets with their exchange share.
+    TelephoneSet,
+    /// Radio sets and transmitters.
+    RadioSet,
 }
 
 impl Good {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 15;
     pub const ALL: [Good; Good::COUNT] = [
         Good::Coal,
         Good::Iron,
@@ -43,6 +55,11 @@ impl Good {
         Good::CopperWire,
         Good::ZincCopperCell,
         Good::TelegraphLine,
+        Good::Steel,
+        Good::LeadAcidBattery,
+        Good::NickelIronBattery,
+        Good::TelephoneSet,
+        Good::RadioSet,
     ];
 
     pub fn index(self) -> usize {
@@ -62,8 +79,35 @@ impl Good {
             Good::Nickel => 3.0,
             Good::PigIron => 4.0,
             Good::CopperWire | Good::ZincCopperCell => 6.0,
+            Good::Steel => 7.0,
+            Good::LeadAcidBattery => 9.0,
+            Good::NickelIronBattery => 16.0,
             Good::TelegraphLine => 20.0,
+            Good::TelephoneSet => 24.0,
+            Good::RadioSet => 40.0,
         }
+    }
+
+    /// How much a unit in stock adds to the nation's infrastructure, which
+    /// speeds up growth (see `rules::economy`). 0 for goods that are only
+    /// inputs.
+    pub fn infrastructure_weight(self) -> f64 {
+        match self {
+            Good::TelegraphLine | Good::NickelIronBattery => 1.0,
+            Good::LeadAcidBattery => 0.5,
+            Good::Steel => 0.25,
+            Good::TelephoneSet => 1.5,
+            Good::RadioSet => 3.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Final goods: kept, not consumed by any recipe.
+    pub fn is_final(self) -> bool {
+        matches!(
+            self,
+            Good::TelegraphLine | Good::NickelIronBattery | Good::TelephoneSet | Good::RadioSet
+        )
     }
 }
 
@@ -87,6 +131,11 @@ pub enum FactoryKind {
     WireMill,
     CellWorks,
     TelegraphWorks,
+    SteelWorks,
+    LeadAcidWorks,
+    NickelIronWorks,
+    TelephoneWorks,
+    RadioWorks,
 }
 
 /// What one run of a factory takes and makes.
@@ -97,12 +146,31 @@ pub struct Recipe {
 }
 
 impl FactoryKind {
-    pub const ALL: [FactoryKind; 4] = [
+    pub const ALL: [FactoryKind; 9] = [
         FactoryKind::IronWorks,
         FactoryKind::WireMill,
         FactoryKind::CellWorks,
         FactoryKind::TelegraphWorks,
+        FactoryKind::SteelWorks,
+        FactoryKind::LeadAcidWorks,
+        FactoryKind::NickelIronWorks,
+        FactoryKind::TelephoneWorks,
+        FactoryKind::RadioWorks,
     ];
+
+    /// The technology that allows building it (at TRL 6).
+    pub fn tech(self) -> TechId {
+        match self {
+            FactoryKind::IronWorks => TechId::Puddling,
+            FactoryKind::WireMill | FactoryKind::TelegraphWorks => TechId::Telegraph,
+            FactoryKind::CellWorks => TechId::DaniellCell,
+            FactoryKind::SteelWorks => TechId::Bessemer,
+            FactoryKind::LeadAcidWorks => TechId::LeadAcid,
+            FactoryKind::NickelIronWorks => TechId::NickelIron,
+            FactoryKind::TelephoneWorks => TechId::Telephone,
+            FactoryKind::RadioWorks => TechId::Radio,
+        }
+    }
 
     pub fn recipe(self) -> Recipe {
         match self {
@@ -126,6 +194,34 @@ impl FactoryKind {
                 ],
                 output: (Good::TelegraphLine, 1.0),
             },
+            FactoryKind::SteelWorks => Recipe {
+                inputs: &[(Good::PigIron, 1.0), (Good::Coal, 1.0)],
+                output: (Good::Steel, 1.0),
+            },
+            FactoryKind::LeadAcidWorks => Recipe {
+                inputs: &[(Good::Lead, 3.0)],
+                output: (Good::LeadAcidBattery, 1.0),
+            },
+            FactoryKind::NickelIronWorks => Recipe {
+                inputs: &[(Good::Nickel, 1.0), (Good::Steel, 1.0)],
+                output: (Good::NickelIronBattery, 1.0),
+            },
+            FactoryKind::TelephoneWorks => Recipe {
+                inputs: &[
+                    (Good::CopperWire, 1.0),
+                    (Good::ZincCopperCell, 1.0),
+                    (Good::PigIron, 0.5),
+                ],
+                output: (Good::TelephoneSet, 1.0),
+            },
+            FactoryKind::RadioWorks => Recipe {
+                inputs: &[
+                    (Good::CopperWire, 1.0),
+                    (Good::LeadAcidBattery, 1.0),
+                    (Good::Steel, 1.0),
+                ],
+                output: (Good::RadioSet, 1.0),
+            },
         }
     }
 
@@ -134,7 +230,12 @@ impl FactoryKind {
         match self {
             FactoryKind::IronWorks => 20.0,
             FactoryKind::WireMill | FactoryKind::CellWorks => 25.0,
-            FactoryKind::TelegraphWorks => 40.0,
+            FactoryKind::LeadAcidWorks => 30.0,
+            FactoryKind::SteelWorks => 35.0,
+            FactoryKind::TelegraphWorks
+            | FactoryKind::NickelIronWorks
+            | FactoryKind::TelephoneWorks => 40.0,
+            FactoryKind::RadioWorks => 50.0,
         }
     }
 }

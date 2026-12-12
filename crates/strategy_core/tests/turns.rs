@@ -152,13 +152,28 @@ fn same_seed_and_commands_give_the_same_game() {
 
 #[test]
 fn commands_round_trip_through_serde() {
-    let command = SimCommand::SetBudget {
-        nation: NationId(2),
-        budget: tech_heavy(),
-    };
-    let json = serde_json::to_string(&command).expect("serialise");
-    let back: SimCommand = serde_json::from_str(&json).expect("deserialise");
-    assert_eq!(back, command);
+    for command in [
+        SimCommand::SetBudget {
+            nation: NationId(2),
+            budget: tech_heavy(),
+        },
+        SimCommand::SetResearch {
+            nation: NationId(1),
+            tech: Some(strategy_core::TechId::Radio),
+        },
+        SimCommand::SetResearch {
+            nation: NationId(1),
+            tech: None,
+        },
+        SimCommand::BuildPilot {
+            nation: NationId(0),
+            tech: strategy_core::TechId::Bessemer,
+        },
+    ] {
+        let json = serde_json::to_string(&command).expect("serialise");
+        let back: SimCommand = serde_json::from_str(&json).expect("deserialise");
+        assert_eq!(back, command);
+    }
 }
 
 /// Pins the full state after a seeded bot game. Must pass on Windows and
@@ -180,4 +195,4 @@ fn golden_run_is_identical_on_every_platform() {
     assert_eq!(sim.state_hash(), GOLDEN_HASH);
 }
 
-const GOLDEN_HASH: u64 = 0x97ed_d77d_1d49_6c9d;
+const GOLDEN_HASH: u64 = 0xf36e_6159_6d07_749b;

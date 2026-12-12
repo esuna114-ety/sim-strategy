@@ -5,7 +5,8 @@
 //!
 //! Phase 1 economy rules are a deliberately small placeholder (see
 //! `docs/ARCHITECTURE.md`), replaced phase by phase. Phase 2 adds the hex map,
-//! hidden deposits, survey teams and mines.
+//! hidden deposits, survey teams and mines. Phase 3 adds goods, factories and
+//! the exchange; Phase 4 the tech tree with readiness levels (TRL).
 
 pub mod bots;
 pub mod commands;
@@ -16,6 +17,7 @@ pub mod map;
 pub mod nation;
 mod rules;
 pub mod survey;
+pub mod tech;
 
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -27,6 +29,7 @@ pub use hex::Hex;
 pub use map::{Deposit, Map, RegionId, Resource, Terrain, Tile, TileId};
 pub use nation::{Archetype, Nation, NationId};
 pub use survey::{Knowledge, Mine, Unit, UnitId, UnitKind};
+pub use tech::{Domain, Effect, NationTech, TechId, TechInfo, TechProgress};
 
 /// The first year of every game.
 pub const START_YEAR: u16 = 1850;
@@ -88,6 +91,8 @@ pub(crate) struct State {
     /// `discoveries[nation]`: tiles where that nation found a deposit, in the
     /// order found (derived from `intel`, kept for speed).
     pub discoveries: Vec<Vec<TileId>>,
+    /// `tech[nation]`: research focus and TRL of every technology.
+    pub tech: Vec<NationTech>,
     pub commons: Commons,
     pub rng: ChaCha8Rng,
 }
@@ -152,6 +157,7 @@ impl SimWorld {
             intel: vec![vec![Knowledge::Unknown; tiles]; usize::from(count)],
             unknown_land: vec![per_landmass; usize::from(count)],
             discoveries: vec![Vec::new(); usize::from(count)],
+            tech: vec![NationTech::starting(); usize::from(count)],
             commons: Commons::default(),
             rng,
         };
@@ -260,6 +266,16 @@ impl SimWorld {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// A nation's research focus and the TRL of every technology.
+    pub fn tech(&self, nation: NationId) -> Option<&NationTech> {
+        self.state.tech.get(usize::from(nation.0))
+    }
+
+    /// The TRL `nation` has reached in `tech` (0 for an unknown nation).
+    pub fn trl(&self, nation: NationId, tech: TechId) -> u8 {
+        self.tech(nation).map_or(0, |t| t.trl(tech))
+    }
+
     pub fn commons(&self) -> &Commons {
         &self.state.commons
     }
@@ -284,6 +300,17 @@ impl SimWorld {
                 amount.max(0.0)
             } else {
                 0.0
+            };
+        }
+    }
+
+    /// Scenario setup, not a player action: sets a nation's TRL in a
+    /// technology (clamped to 0..=9), clearing its progress and pilot.
+    pub fn scenario_set_trl(&mut self, nation: NationId, tech: TechId, trl: u8) {
+        if let Some(t) = self.state.tech.get_mut(usize::from(nation.0)) {
+            t.techs[tech.index()] = TechProgress {
+                trl: trl.min(9),
+                ..TechProgress::default()
             };
         }
     }
@@ -325,6 +352,9 @@ impl SimWorld {
             h.u64(t.good as u64);
             h.f64(t.amount);
             h.f64(t.price);
+        }
+        for t in &s.tech {
+            t.hash_into(&mut h);
         }
         for known in &s.intel {
             for k in known {

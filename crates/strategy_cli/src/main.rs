@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use strategy_core::bots::{self, Strategy};
-use strategy_core::{Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld};
+use strategy_core::{Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld, TechId};
 
 struct Args {
     games: u64,
@@ -83,7 +83,14 @@ struct NationResult {
     factories: f64,
     telegraph: f64,
     treasury: f64,
+    /// Final TRL of every technology.
+    trl: [u8; TechId::COUNT],
+    /// Year each technology first reached TRL 3, 6 and 9, if it did.
+    reached: [[Option<u16>; 3]; TechId::COUNT],
 }
+
+/// The TRLs whose first year the runner records.
+const MILESTONES: [u8; 3] = [3, 6, 9];
 
 /// One game's results.
 struct GameResult {
@@ -116,10 +123,22 @@ fn play(args: &Args, game: u64) -> GameResult {
         .map(|i| Strategy::ALL[((i + game) % Strategy::ALL.len() as u64) as usize])
         .collect();
     let (mut turns, mut trade_value, mut factory_turns, mut idle) = (0, 0.0, 0.0, 0.0);
+    let mut reached = vec![[[None; 3]; TechId::COUNT]; usize::from(args.nations)];
     while !sim.is_over() {
         bots::play_turn(&mut sim, &strategies);
         sim.end_turn();
         turns += 1;
+        for (n, years) in sim.nations().iter().zip(reached.iter_mut()) {
+            for t in TechId::ALL {
+                let trl = sim.trl(n.id, t);
+                for (m, &level) in MILESTONES.iter().enumerate() {
+                    let year: &mut Option<u16> = &mut years[t.index()][m];
+                    if year.is_none() && trl >= level {
+                        *year = Some(sim.year());
+                    }
+                }
+            }
+        }
         trade_value += sim
             .last_trades()
             .iter()
@@ -170,7 +189,8 @@ fn play(args: &Args, game: u64) -> GameResult {
             .nations()
             .iter()
             .zip(&strategies)
-            .map(|(n, &strategy)| NationResult {
+            .zip(&reached)
+            .map(|((n, &strategy), reached)| NationResult {
                 nation: n.id.0,
                 archetype: n.archetype,
                 strategy,
@@ -183,6 +203,8 @@ fn play(args: &Args, game: u64) -> GameResult {
                 factories: sim.factories().iter().filter(|f| f.owner == n.id).count() as f64,
                 telegraph: n.stock[Good::TelegraphLine.index()],
                 treasury: n.treasury,
+                trl: TechId::ALL.map(|t| sim.trl(n.id, t)),
+                reached: *reached,
             })
             .collect(),
     }
@@ -217,6 +239,14 @@ struct Totals {
     telegraph: f64,
 }
 
+/// Per technology and milestone: nations that reached it, and the sum of
+/// the years they did.
+#[derive(Clone, Copy, Default)]
+struct Milestone {
+    count: u64,
+    years: f64,
+}
+
 fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
@@ -235,8 +265,14 @@ fn main() -> ExitCode {
     }
 
     let mut csv = String::from(
-        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury\n",
+        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury",
     );
+    for t in TechId::ALL {
+        let _ = write!(csv, ",trl_{}", format!("{t:?}").to_lowercase());
+    }
+    csv.push('\n');
+    let mut milestones = [[Milestone::default(); 3]; TechId::COUNT];
+    let mut nation_count = 0u64;
     let mut totals: Vec<Totals> = Strategy::ALL.iter().map(|_| Totals::default()).collect();
     let (mut turns, mut emissions) = (0u64, 0.0);
     let (mut land, mut regions, mut deposits, mut found, mut mines, mut depleted) =
@@ -255,6 +291,15 @@ fn main() -> ExitCode {
         factory_turns += g.factory_turns;
         idle += g.idle_factory_turns;
         for n in &g.nations {
+            nation_count += 1;
+            for (sums, years) in milestones.iter_mut().zip(&n.reached) {
+                for (m, year) in sums.iter_mut().zip(years) {
+                    if let Some(y) = year {
+                        m.count += 1;
+                        m.years += f64::from(*y);
+                    }
+                }
+            }
             let i = Strategy::ALL
                 .iter()
                 .position(|&s| s == n.strategy)
@@ -268,7 +313,7 @@ fn main() -> ExitCode {
             t.factories += n.factories;
             t.telegraph += n.telegraph;
             if args.csv.is_some() {
-                let _ = writeln!(
+                let _ = write!(
                     csv,
                     "{},{},{:?},{},{},{},{},{},{},{},{},{},{}",
                     g.seed,
@@ -285,6 +330,10 @@ fn main() -> ExitCode {
                     n.telegraph,
                     n.treasury
                 );
+                for trl in n.trl {
+                    let _ = write!(csv, ",{trl}");
+                }
+                csv.push('\n');
             }
         }
     }
@@ -340,6 +389,24 @@ fn main() -> ExitCode {
             t.factories / k,
             t.telegraph / k
         );
+    }
+
+    println!("technology            real  TRL 3 (share, mean year)  TRL 6               TRL 9");
+    for t in TechId::ALL {
+        if TechId::STARTING.contains(&t) {
+            continue;
+        }
+        let info = t.info();
+        let mut line = format!("{:<21} {:>4}", info.name, info.real_year);
+        for m in milestones[t.index()] {
+            let share = 100.0 * m.count as f64 / nation_count.max(1) as f64;
+            if m.count == 0 {
+                let _ = write!(line, "  {share:>3.0}%  {:<12}", "-");
+            } else {
+                let _ = write!(line, "  {share:>3.0}%  {:<12.0}", m.years / m.count as f64);
+            }
+        }
+        println!("{}", line.trim_end());
     }
 
     if let Some(path) = &args.csv {

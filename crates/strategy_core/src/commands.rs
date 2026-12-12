@@ -8,6 +8,7 @@ use crate::NationId;
 use crate::economy::{FactoryKind, Good, Side};
 use crate::map::TileId;
 use crate::survey::UnitId;
+use crate::tech::TechId;
 
 /// How a nation splits its yearly budget. Shares are relative: they are
 /// normalised to sum to 1 when applied, and bad values (negative, NaN) count
@@ -80,4 +81,15 @@ pub enum SimCommand {
         side: Side,
         amount: f64,
     },
+    /// Points the nation's lab research at a technology (TRL below 3, every
+    /// prerequisite at TRL 3 or more), or stops it with `None`. Progress
+    /// already made is kept when the focus changes.
+    SetResearch {
+        nation: NationId,
+        tech: Option<TechId>,
+    },
+    /// Builds the pilot plant for a technology at TRL 3, paid from the
+    /// treasury. It runs every turn its inputs are in stock and takes the
+    /// technology to TRL 6.
+    BuildPilot { nation: NationId, tech: TechId },
 }
