@@ -6,7 +6,8 @@
 //! Phase 1 economy rules are a deliberately small placeholder (see
 //! `docs/ARCHITECTURE.md`), replaced phase by phase. Phase 2 adds the hex map,
 //! hidden deposits, survey teams and mines. Phase 3 adds goods, factories and
-//! the exchange; Phase 4 the tech tree with readiness levels (TRL).
+//! the exchange; Phase 4 the tech tree with readiness levels (TRL); Phase 5
+//! society (income bands, basic needs, trust, unrest).
 
 pub mod bots;
 pub mod commands;
@@ -16,6 +17,7 @@ pub mod hex;
 pub mod map;
 pub mod nation;
 mod rules;
+pub mod society;
 pub mod survey;
 pub mod tech;
 
@@ -28,6 +30,7 @@ pub use economy::{Factory, FactoryKind, Good, Order, Side, Trade};
 pub use hex::Hex;
 pub use map::{Deposit, Map, RegionId, Resource, Terrain, Tile, TileId};
 pub use nation::{Archetype, Nation, NationId};
+pub use society::{Society, UnrestLevel};
 pub use survey::{Knowledge, Mine, Unit, UnitId, UnitKind};
 pub use tech::{Domain, Effect, NationTech, TechId, TechInfo, TechProgress};
 
@@ -302,6 +305,34 @@ impl SimWorld {
                 0.0
             };
         }
+    }
+
+    /// Scenario setup, not a player action: sets a nation's income band
+    /// shares (poorest first; bad values count as 0, then normalised to sum
+    /// to 1; all zeros means equal) and its output per person, and
+    /// recomputes inequality and coverage.
+    pub fn scenario_set_society(
+        &mut self,
+        nation: NationId,
+        bands: [f64; society::BANDS],
+        output_per_person: f64,
+    ) {
+        let Some(n) = self.state.nations.get_mut(usize::from(nation.0)) else {
+            return;
+        };
+        let clean = bands.map(|v| if v.is_finite() && v > 0.0 { v } else { 0.0 });
+        let total: f64 = clean.iter().sum();
+        n.society.bands = if total > 0.0 {
+            clean.map(|v| v / total)
+        } else {
+            [1.0 / society::BANDS as f64; society::BANDS]
+        };
+        if output_per_person.is_finite() && output_per_person > 0.0 {
+            n.output_per_person = output_per_person;
+        }
+        n.inequality = n.society.gini();
+        let budget = n.budget;
+        n.society.update_coverage(n.output_per_person, budget);
     }
 
     /// Scenario setup, not a player action: sets a nation's TRL in a

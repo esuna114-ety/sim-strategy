@@ -13,7 +13,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use strategy_core::bots::{self, Strategy};
-use strategy_core::{Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld, TechId};
+use strategy_core::{
+    Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld, TechId, UnrestLevel,
+};
 
 struct Args {
     games: u64,
@@ -83,6 +85,10 @@ struct NationResult {
     factories: f64,
     telegraph: f64,
     treasury: f64,
+    coverage: f64,
+    trust: f64,
+    /// Turns spent at strikes or worse.
+    unrest_turns: u64,
     /// Final TRL of every technology.
     trl: [u8; TechId::COUNT],
     /// Year each technology first reached TRL 3, 6 and 9, if it did.
@@ -124,10 +130,16 @@ fn play(args: &Args, game: u64) -> GameResult {
         .collect();
     let (mut turns, mut trade_value, mut factory_turns, mut idle) = (0, 0.0, 0.0, 0.0);
     let mut reached = vec![[[None; 3]; TechId::COUNT]; usize::from(args.nations)];
+    let mut unrest_turns = vec![0u64; usize::from(args.nations)];
     while !sim.is_over() {
         bots::play_turn(&mut sim, &strategies);
         sim.end_turn();
         turns += 1;
+        for (n, turns) in sim.nations().iter().zip(unrest_turns.iter_mut()) {
+            if n.society.level >= UnrestLevel::Strikes {
+                *turns += 1;
+            }
+        }
         for (n, years) in sim.nations().iter().zip(reached.iter_mut()) {
             for t in TechId::ALL {
                 let trl = sim.trl(n.id, t);
@@ -190,7 +202,8 @@ fn play(args: &Args, game: u64) -> GameResult {
             .iter()
             .zip(&strategies)
             .zip(&reached)
-            .map(|((n, &strategy), reached)| NationResult {
+            .zip(&unrest_turns)
+            .map(|(((n, &strategy), reached), &unrest_turns)| NationResult {
                 nation: n.id.0,
                 archetype: n.archetype,
                 strategy,
@@ -203,6 +216,9 @@ fn play(args: &Args, game: u64) -> GameResult {
                 factories: sim.factories().iter().filter(|f| f.owner == n.id).count() as f64,
                 telegraph: n.stock[Good::TelegraphLine.index()],
                 treasury: n.treasury,
+                coverage: n.society.mean_coverage(),
+                trust: n.society.trust,
+                unrest_turns,
                 trl: TechId::ALL.map(|t| sim.trl(n.id, t)),
                 reached: *reached,
             })
@@ -237,6 +253,9 @@ struct Totals {
     mined: f64,
     factories: f64,
     telegraph: f64,
+    coverage: f64,
+    trust: f64,
+    unrest_turns: f64,
 }
 
 /// Per technology and milestone: nations that reached it, and the sum of
@@ -265,7 +284,7 @@ fn main() -> ExitCode {
     }
 
     let mut csv = String::from(
-        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury",
+        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury,coverage,trust,unrest_turns",
     );
     for t in TechId::ALL {
         let _ = write!(csv, ",trl_{}", format!("{t:?}").to_lowercase());
@@ -312,10 +331,13 @@ fn main() -> ExitCode {
             t.mined += n.mined;
             t.factories += n.factories;
             t.telegraph += n.telegraph;
+            t.coverage += n.coverage;
+            t.trust += n.trust;
+            t.unrest_turns += n.unrest_turns as f64;
             if args.csv.is_some() {
                 let _ = write!(
                     csv,
-                    "{},{},{:?},{},{},{},{},{},{},{},{},{},{}",
+                    "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     g.seed,
                     n.nation,
                     n.archetype,
@@ -328,7 +350,10 @@ fn main() -> ExitCode {
                     n.mined,
                     n.factories,
                     n.telegraph,
-                    n.treasury
+                    n.treasury,
+                    n.coverage,
+                    n.trust,
+                    n.unrest_turns
                 );
                 for trl in n.trl {
                     let _ = write!(csv, ",{trl}");
@@ -371,7 +396,7 @@ fn main() -> ExitCode {
         emissions / games
     );
     println!(
-        "strategy       nations  output/person  inequality  knowledge   mined  factories  telegraph"
+        "strategy       nations  output/person  inequality  coverage  trust  unrest yrs  knowledge   mined  factories  telegraph"
     );
     for (s, t) in Strategy::ALL.iter().zip(&totals) {
         if t.nations == 0 {
@@ -379,11 +404,14 @@ fn main() -> ExitCode {
         }
         let k = t.nations as f64;
         println!(
-            "{:<13} {:>8} {:>14.2} {:>11.3} {:>10.1} {:>7.1} {:>10.1} {:>10.1}",
+            "{:<13} {:>8} {:>14.2} {:>11.3} {:>9.2} {:>6.2} {:>11.1} {:>10.1} {:>7.1} {:>10.1} {:>10.1}",
             s.name(),
             t.nations,
             t.output / k,
             t.inequality / k,
+            t.coverage / k,
+            t.trust / k,
+            t.unrest_turns / k,
             t.knowledge / k,
             t.mined / k,
             t.factories / k,
