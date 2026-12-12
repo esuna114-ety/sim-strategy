@@ -1,0 +1,21 @@
+[package]
+name = "strategy_core"
+description = "Headless turn-based simulation: world state, rules and turns. No rendering, windowing, input or audio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Keep this crate headless: never add bevy (full), bevy_render, bevy_window,
+# bevy_winit, bevy_audio, wgpu or winit here. CI checks it.
+[dependencies]
+serde.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1"

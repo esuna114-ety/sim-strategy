@@ -1,0 +1,88 @@
+name: Release
+
+# Runs only after CI has passed on a push to main, so a release never skips
+# the quality gates.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # Rebuild a release's downloads: Actions → Release → Run workflow, with its tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to rebuild, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: [self-hosted, strategy-linux]
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      # Opens or updates the release PR (version.txt + CHANGELOG.md) from
+      # conventional commits; merging that PR tags and publishes the release.
+      - id: rp
+        uses: googleapis/release-please-action@v4
+        with:
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # A PR pushed with GITHUB_TOKEN doesn't start CI by itself, and main
+      # needs "CI passed", so start CI on the release branch explicitly.
+      - name: Run CI on the release PR
+        if: steps.rp.outputs.release_created != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branches=$(gh api "repos/${{ github.repository }}/branches?per_page=100" \
+            --jq '.[].name | select(startswith("release-please--branches--main"))')
+          for branch in $branches; do
+            echo "Starting CI on $branch"
+            gh workflow run ci.yml --repo "${{ github.repository }}" --ref "$branch"
+          done
+
+  windows:
+    name: Windows build
+    needs: release-please
+    if: always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, strategy-windows]
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_ENV "CARGO_TARGET_DIR=$env:USERPROFILE\.sim-strategy-target\release"
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.cargo\bin"
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
+      - uses: dtolnay/rust-toolchain@1.97
+      - shell: pwsh
+        run: Add-Content $env:GITHUB_PATH (Split-Path (rustup which cargo))
+      - run: cargo build --release --locked -p strategy_cli
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "sim-strategy-$env:TAG-windows-x64"
+          New-Item -ItemType Directory -Force $name | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR\release\strategy_cli.exe" $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip" -Force
+          Add-Content $env:GITHUB_ENV "ZIP=$name.zip"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release upload $env:TAG $env:ZIP --clobber --repo ${{ github.repository }}

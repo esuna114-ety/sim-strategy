@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/strategy_core", "crates/strategy_cli"]
+
+[workspace.package]
+version = "0.0.0" # release-please owns version.txt; crates are not published
+edition = "2024"
+rust-version = "1.97.1"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+strategy_core = { path = "crates/strategy_core" }
+serde = { version = "1", features = ["derive"] }
+rand = { version = "0.10", default-features = false }
+rand_chacha = { version = "0.10", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

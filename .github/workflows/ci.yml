@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+# Every job runs on the PC's own runners (deploy/windows/setup-ci-runner.ps1),
+# so CI spends no Actions minutes:
+#   strategy-windows: the heavy work, the whole workspace and the benchmark;
+#   strategy-linux:   light jobs, and the headless crates on a second platform.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  # Whole 250-turn games per second in the batch runner. Balance runs need
+  # thousands of games in seconds. The floor sits far below what the Phase 1
+  # rules reach, so it catches big regressions only; revisit it each phase.
+  BENCH_MIN_GAMES_PER_SEC: 500
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: [self-hosted, strategy-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  # strategy_core must stay headless: no rendering, windowing, input or audio
+  # crate may ever reach it, even indirectly.
+  headless:
+    name: strategy_core stays headless
+    runs-on: [self-hosted, strategy-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97
+      - run: |
+          cargo tree -p strategy_core -e normal,build --prefix none --locked > deps.txt
+          if grep -E '^(bevy |bevy_(render|window|winit|audio|input|gizmos|sprite|ui|pbr|core_pipeline|asset) |wgpu|winit |cpal |gilrs )' deps.txt; then
+            echo "::error::strategy_core depends on a frontend crate (listed above). Keep it headless."
+            exit 1
+          fi
+          echo "strategy_core is headless"
+
+  # The headless crates on Linux. With the Windows job this proves the
+  # simulation gives the same results on both (the golden-hash test).
+  linux:
+    name: Test strategy_core (Linux)
+    runs-on: [self-hosted, strategy-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "CARGO_TARGET_DIR=$HOME/.cache/sim-strategy-target/${{ github.job }}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: clippy
+      - run: cargo clippy -p strategy_core -p strategy_cli --all-targets --locked -- -D warnings
+      - run: cargo test -p strategy_core -p strategy_cli --all-targets --locked
+      - run: cargo test -p strategy_core --doc --locked
+
+  windows:
+    name: Build + test + benchmark (Windows)
+    runs-on: [self-hosted, strategy-windows]
+    steps:
+      - uses: actions/checkout@v4
+      # A target folder that survives between runs: builds redo only what
+      # changed (it will matter once the Bevy client lands).
+      - shell: pwsh
+        run: Add-Content $env:GITHUB_ENV "CARGO_TARGET_DIR=$env:USERPROFILE\.sim-strategy-target\${{ github.job }}"
+      # Same PC fixes as sim-core's runner: Rust's folder on PATH, Git Bash
+      # before WSL's bash, and rustup's proxy names present.
+      - shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.cargo\bin"
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
+          $bin = "$env:USERPROFILE\.cargo\bin"
+          foreach ($tool in 'rustc', 'cargo', 'rustdoc', 'rustfmt', 'cargo-fmt', 'cargo-clippy', 'clippy-driver') {
+            if ((Test-Path "$bin\rustup.exe") -and -not (Test-Path "$bin\$tool.exe")) {
+              New-Item -ItemType HardLink -Path "$bin\$tool.exe" -Target "$bin\rustup.exe" | Out-Null
+            }
+          }
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: clippy
+      - shell: pwsh
+        run: Add-Content $env:GITHUB_PATH (Split-Path (rustup which cargo))
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --all-targets --locked
+      - run: cargo test --workspace --doc --locked
+      # The batch runner in release mode, failing below the floor.
+      - name: Benchmark (2,000 games x 4 nations, 1850 to 2100)
+        shell: pwsh
+        run: |
+          cargo build --release -p strategy_cli --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = & "$env:CARGO_TARGET_DIR\release\strategy_cli.exe" --games 2000 --nations 4 --seed 1 --min-games-per-sec $env:BENCH_MIN_GAMES_PER_SEC 2>&1
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          Add-Content $env:GITHUB_STEP_SUMMARY "### strategy_cli benchmark (Windows)`n``````n$($out -join "`n")`n``````"
+          exit $code
+
+  deny:
+    name: Licences & advisories
+    runs-on: [self-hosted, strategy-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories bans licenses sources
+
+  # The single required check for main's protection.
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [fmt, headless, linux, windows, deny]
+    runs-on: [self-hosted, strategy-linux]
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+      - run: echo "All checks passed"
