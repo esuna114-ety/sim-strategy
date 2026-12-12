@@ -5,6 +5,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::Budget;
+use crate::commons::Standing;
 use crate::economy::Good;
 use crate::hash::Fnv1a;
 use crate::map::{Resource, TileId};
@@ -54,6 +55,9 @@ pub struct Nation {
     pub education: f64,
     /// Income bands, basic needs, trust and unrest.
     pub society: Society,
+    /// Clean energy, adaptation, the race to Flourishing and the
+    /// contribution score.
+    pub standing: Standing,
     /// Accumulated knowledge. Lowers the carbon intensity of output.
     pub knowledge: f64,
     /// Emissions per unit of output.
@@ -117,6 +121,7 @@ impl Nation {
             inequality: society.gini(),
             education,
             society,
+            standing: Standing::default(),
             knowledge: 0.0,
             carbon_intensity: 1.0,
             emissions: 0.0,
@@ -144,6 +149,7 @@ impl Nation {
             self.budget.research,
             self.budget.social,
             self.budget.industry,
+            self.budget.green,
             self.population,
             self.output_per_person,
             self.inequality,
@@ -155,6 +161,7 @@ impl Nation {
             h.f64(v);
         }
         self.society.hash_into(h);
+        self.standing.hash_into(h);
         for r in self.rich_in {
             h.u64(r.map_or(u64::MAX, |r| r as u64));
         }

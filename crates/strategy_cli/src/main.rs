@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use strategy_core::bots::{self, Strategy};
 use strategy_core::{
-    Archetype, END_YEAR, Good, Knowledge, Resource, SimConfig, SimWorld, TechId, UnrestLevel,
+    Archetype, END_YEAR, Event, Good, Knowledge, Outcome, Resource, SimConfig, SimWorld, TechId,
+    UnrestLevel,
 };
 
 struct Args {
@@ -89,6 +90,11 @@ struct NationResult {
     trust: f64,
     /// Turns spent at strikes or worse.
     unrest_turns: u64,
+    clean_share: f64,
+    contribution: f64,
+    /// Reached Flourishing, and shared in a win.
+    flourished: bool,
+    won: bool,
     /// Final TRL of every technology.
     trl: [u8; TechId::COUNT],
     /// Year each technology first reached TRL 3, 6 and 9, if it did.
@@ -103,6 +109,11 @@ struct GameResult {
     seed: u64,
     turns: u64,
     emissions: f64,
+    warming: f64,
+    outcome: Outcome,
+    floods: u64,
+    shortages: u64,
+    embargoes: u64,
     land_share: f64,
     regions: f64,
     deposits: f64,
@@ -131,10 +142,19 @@ fn play(args: &Args, game: u64) -> GameResult {
     let (mut turns, mut trade_value, mut factory_turns, mut idle) = (0, 0.0, 0.0, 0.0);
     let mut reached = vec![[[None; 3]; TechId::COUNT]; usize::from(args.nations)];
     let mut unrest_turns = vec![0u64; usize::from(args.nations)];
+    let (mut floods, mut shortages, mut embargoes) = (0, 0, 0);
     while !sim.is_over() {
         bots::play_turn(&mut sim, &strategies);
         sim.end_turn();
         turns += 1;
+        for e in sim.last_events() {
+            match e {
+                Event::Flood { .. } => floods += 1,
+                Event::ShortageStarted(_) => shortages += 1,
+                Event::EmbargoStarted(_) => embargoes += 1,
+                _ => {}
+            }
+        }
         for (n, turns) in sim.nations().iter().zip(unrest_turns.iter_mut()) {
             if n.society.level >= UnrestLevel::Strikes {
                 *turns += 1;
@@ -164,6 +184,11 @@ fn play(args: &Args, game: u64) -> GameResult {
             .count() as f64;
     }
 
+    let outcome = sim.outcome();
+    let winners = match &outcome {
+        Outcome::SharedWin { winners } => winners.clone(),
+        _ => Vec::new(),
+    };
     let map = sim.map();
     let land = map.tiles().iter().filter(|t| t.terrain.is_land()).count();
     let (mut deposits, mut found) = (0.0, 0.0);
@@ -188,6 +213,11 @@ fn play(args: &Args, game: u64) -> GameResult {
         seed,
         turns,
         emissions: sim.commons().cumulative_emissions,
+        warming: sim.commons().warming,
+        outcome: outcome.clone(),
+        floods,
+        shortages,
+        embargoes,
         land_share: land as f64 / map.tiles().len() as f64,
         regions: f64::from(map.region_count()),
         deposits,
@@ -219,6 +249,10 @@ fn play(args: &Args, game: u64) -> GameResult {
                 coverage: n.society.mean_coverage(),
                 trust: n.society.trust,
                 unrest_turns,
+                clean_share: n.standing.clean_share,
+                contribution: n.standing.contribution,
+                flourished: n.standing.flourished.is_some(),
+                won: winners.contains(&n.id),
                 trl: TechId::ALL.map(|t| sim.trl(n.id, t)),
                 reached: *reached,
             })
@@ -256,6 +290,10 @@ struct Totals {
     coverage: f64,
     trust: f64,
     unrest_turns: f64,
+    clean_share: f64,
+    contribution: f64,
+    flourished: f64,
+    won: f64,
 }
 
 /// Per technology and milestone: nations that reached it, and the sum of
@@ -284,7 +322,7 @@ fn main() -> ExitCode {
     }
 
     let mut csv = String::from(
-        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury,coverage,trust,unrest_turns",
+        "seed,nation,archetype,strategy,output_per_person,inequality,education,knowledge,carbon_intensity,mined,factories,telegraph_lines,treasury,coverage,trust,unrest_turns,clean_share,contribution,flourished,won",
     );
     for t in TechId::ALL {
         let _ = write!(csv, ",trl_{}", format!("{t:?}").to_lowercase());
@@ -294,12 +332,26 @@ fn main() -> ExitCode {
     let mut nation_count = 0u64;
     let mut totals: Vec<Totals> = Strategy::ALL.iter().map(|_| Totals::default()).collect();
     let (mut turns, mut emissions) = (0u64, 0.0);
+    let (mut warming, mut floods, mut shortages, mut embargoes) = (0.0, 0u64, 0u64, 0u64);
+    let (mut wins, mut collapses, mut timeouts, mut collapse_year) = (0u64, 0u64, 0u64, 0.0);
     let (mut land, mut regions, mut deposits, mut found, mut mines, mut depleted) =
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let (mut trade_value, mut factory_turns, mut idle) = (0.0, 0.0, 0.0);
     for g in &results {
         turns += g.turns;
         emissions += g.emissions;
+        warming += g.warming;
+        floods += g.floods;
+        shortages += g.shortages;
+        embargoes += g.embargoes;
+        match g.outcome {
+            Outcome::SharedWin { .. } => wins += 1,
+            Outcome::ClimateCollapse { year } => {
+                collapses += 1;
+                collapse_year += f64::from(year);
+            }
+            _ => timeouts += 1,
+        }
         land += g.land_share;
         regions += g.regions;
         deposits += g.deposits;
@@ -334,10 +386,14 @@ fn main() -> ExitCode {
             t.coverage += n.coverage;
             t.trust += n.trust;
             t.unrest_turns += n.unrest_turns as f64;
+            t.clean_share += n.clean_share;
+            t.contribution += n.contribution;
+            t.flourished += f64::from(u8::from(n.flourished));
+            t.won += f64::from(u8::from(n.won));
             if args.csv.is_some() {
                 let _ = write!(
                     csv,
-                    "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     g.seed,
                     n.nation,
                     n.archetype,
@@ -353,7 +409,11 @@ fn main() -> ExitCode {
                     n.treasury,
                     n.coverage,
                     n.trust,
-                    n.unrest_turns
+                    n.unrest_turns,
+                    n.clean_share,
+                    n.contribution,
+                    n.flourished,
+                    n.won
                 );
                 for trl in n.trl {
                     let _ = write!(csv, ",{trl}");
@@ -392,11 +452,29 @@ fn main() -> ExitCode {
         100.0 * idle / factory_turns.max(1.0)
     );
     println!(
-        "mean cumulative emissions per game: {:.1}",
-        emissions / games
+        "climate per game: {:.1} cumulative emissions, {:.2} degrees, {:.1} floods",
+        emissions / games,
+        warming / games,
+        floods as f64 / games
     );
     println!(
-        "strategy       nations  output/person  inequality  coverage  trust  unrest yrs  knowledge   mined  factories  telegraph"
+        "crises per game: {:.2} mineral shortages, {:.2} embargoes",
+        shortages as f64 / games,
+        embargoes as f64 / games
+    );
+    let collapse_note = if collapses > 0 {
+        format!(" (mean year {:.0})", collapse_year / collapses as f64)
+    } else {
+        String::new()
+    };
+    println!(
+        "outcomes: {:.1}% shared win, {:.1}% climate collapse{collapse_note}, {:.1}% time ran out",
+        100.0 * wins as f64 / games,
+        100.0 * collapses as f64 / games,
+        100.0 * timeouts as f64 / games
+    );
+    println!(
+        "strategy       nations  output/person  inequality  coverage  trust  unrest yrs  clean  flourished  won  contribution  knowledge   mined  factories  telegraph"
     );
     for (s, t) in Strategy::ALL.iter().zip(&totals) {
         if t.nations == 0 {
@@ -404,7 +482,7 @@ fn main() -> ExitCode {
         }
         let k = t.nations as f64;
         println!(
-            "{:<13} {:>8} {:>14.2} {:>11.3} {:>9.2} {:>6.2} {:>11.1} {:>10.1} {:>7.1} {:>10.1} {:>10.1}",
+            "{:<13} {:>8} {:>14.2} {:>11.3} {:>9.2} {:>6.2} {:>11.1} {:>6.2} {:>10.0}% {:>3.0}% {:>13.0} {:>10.1} {:>7.1} {:>10.1} {:>10.1}",
             s.name(),
             t.nations,
             t.output / k,
@@ -412,6 +490,10 @@ fn main() -> ExitCode {
             t.coverage / k,
             t.trust / k,
             t.unrest_turns / k,
+            t.clean_share / k,
+            100.0 * t.flourished / k,
+            100.0 * t.won / k,
+            t.contribution / k,
             t.knowledge / k,
             t.mined / k,
             t.factories / k,

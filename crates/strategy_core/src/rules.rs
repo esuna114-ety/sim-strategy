@@ -4,9 +4,17 @@
 
 use rand::RngExt;
 
+use crate::commons::{
+    self, COLLAPSE_UPRISING_YEARS, CONTRIBUTION_PER_EMBARGO_YEAR,
+    CONTRIBUTION_PER_EMISSION_AVOIDED, CONTRIBUTION_PER_EXPORT_VALUE,
+    CONTRIBUTION_PER_FLOURISHING_YEAR, CONTRIBUTION_PER_TECH_SHARED, CRITICAL, EMBARGO_TRUST_COST,
+    EMBARGO_YEARS, Embargo, Event, FLOOD_DAMAGE, FLOURISHING_TURNS, SHORTAGE_YEARS, Shortage,
+    TIPPING_POINT, WARMING_CEILING,
+};
 use crate::economy::{Factory, Good, Order, RUNS_PER_TURN, Side, Trade};
-use crate::map::TileId;
+use crate::map::{Resource, TileId};
 use crate::nation::TAX_SHARE;
+use crate::society::UnrestLevel;
 use crate::survey::{Knowledge, MINE_RATE, Mine, SURVEY_RADIUS};
 use crate::tech::{
     DEPLOYMENT_OUTPUT, FIRST_FACTORY_TRL, PILOT_TURNS_PER_LEVEL, RESEARCH_SPEED, SPILLOVER, TechId,
@@ -131,6 +139,28 @@ pub(crate) fn apply_command(s: &mut State, command: SimCommand) {
                 t.focus = tech;
             }
         }
+        SimCommand::Embargo {
+            nation,
+            target,
+            active,
+        } => {
+            let count = s.nations.len();
+            if usize::from(nation.0) >= count || usize::from(target.0) >= count || nation == target
+            {
+                return;
+            }
+            let own = |e: &Embargo| e.by == nation && e.on == target && e.until.is_none();
+            let exists = s.embargoes.iter().any(own);
+            if active && !exists {
+                s.embargoes.push(Embargo {
+                    by: nation,
+                    on: target,
+                    until: None,
+                });
+            } else if !active {
+                s.embargoes.retain(|e| !own(e));
+            }
+        }
         SimCommand::BuildPilot { nation, tech } => {
             let n = usize::from(nation.0);
             let (Some(t), Some(nat)) = (s.tech.get_mut(n), s.nations.get_mut(n)) else {
@@ -200,6 +230,10 @@ pub(crate) fn survey_around(s: &mut State, nation: NationId, centre: TileId) {
 /// Every rule, in order. Nations, units and mines are always visited in the
 /// order they were created.
 pub(crate) fn run_turn(s: &mut State) {
+    s.events.clear();
+    let year = s.year;
+    s.shortages.retain(|sh| sh.until > year);
+    s.embargoes.retain(|e| e.until.is_none_or(|u| u > year));
     mining(s);
     for n in s.nations.iter_mut() {
         // Trust raises compliance: full taxes at trust 0.5.
@@ -214,21 +248,175 @@ pub(crate) fn run_turn(s: &mut State) {
         economy(nation, &mut s.rng);
     }
     lab_research(s);
-    for nation in s.nations.iter() {
-        s.commons.cumulative_emissions += nation.emissions;
-    }
+    let yearly = s.nations.iter().map(|n| n.emissions).sum();
+    s.commons.add(yearly);
+    floods(s);
+    crisis_rolls(s);
+    standings(s);
     for unit in s.units.iter_mut() {
         unit.moved = false;
         unit.surveyed = false;
     }
 }
 
-/// Each mine moves up to `MINE_RATE` from its deposit into its owner's stock.
+/// Whether an embargo blocks trade between `a` and `b`, either way.
+pub(crate) fn embargoed(embargoes: &[Embargo], a: NationId, b: NationId) -> bool {
+    embargoes
+        .iter()
+        .any(|e| (e.by == a && e.on == b) || (e.by == b && e.on == a))
+}
+
+/// Each nation rolls against its flood risk; a flood destroys a share of
+/// output per person, less with adaptation. Every nation rolls every turn,
+/// in id order, so the random stream does not depend on the risks.
+fn floods(s: &mut State) {
+    let warming = s.commons.warming;
+    for n in s.nations.iter_mut() {
+        let roll: f64 = s.rng.random();
+        if roll < commons::flood_risk(warming, n.standing.exposure) {
+            let damage = FLOOD_DAMAGE * (1.0 - n.standing.adaptation);
+            n.output_per_person *= 1.0 - damage;
+            s.events.push(Event::Flood {
+                nation: n.id,
+                damage,
+            });
+        }
+    }
+}
+
+/// Rolls for the crises of the coming turns, critical minerals then
+/// nations, each in a fixed order, always consuming the same random draws.
+fn crisis_rolls(s: &mut State) {
+    let year = s.year;
+    for resource in CRITICAL {
+        let roll: f64 = s.rng.random();
+        let r = resource.index();
+        let total: f64 = s.mined.iter().map(|m| m[r]).sum();
+        // The top producer; the lowest id wins a tie.
+        let Some((top, amount)) = s.mined.iter().enumerate().map(|(i, m)| (i, m[r])).fold(
+            None,
+            |best: Option<(usize, f64)>, (i, v)| match best {
+                Some((_, b)) if b >= v => best,
+                _ => Some((i, v)),
+            },
+        ) else {
+            continue;
+        };
+        if total <= 0.0 || s.shortages.iter().any(|sh| sh.resource == resource) {
+            continue;
+        }
+        if roll < commons::shortage_risk(amount / total) {
+            let shortage = Shortage {
+                resource,
+                supplier: s.nations[top].id,
+                until: year + 1 + SHORTAGE_YEARS,
+            };
+            s.shortages.push(shortage);
+            s.events.push(Event::ShortageStarted(shortage));
+        }
+    }
+    // Imports by value last turn: imports[buyer][seller].
+    let count = s.nations.len();
+    let mut imports = vec![vec![0.0; count]; count];
+    for t in &s.trades {
+        imports[usize::from(t.buyer.0)][usize::from(t.seller.0)] += t.amount * t.price;
+    }
+    for (b, from) in imports.iter().enumerate() {
+        let roll: f64 = s.rng.random();
+        let total: f64 = from.iter().sum();
+        let Some((top, amount)) =
+            from.iter()
+                .copied()
+                .enumerate()
+                .fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
+                    Some((_, x)) if x >= v => best,
+                    _ => Some((i, v)),
+                })
+        else {
+            continue;
+        };
+        let (buyer, seller) = (s.nations[b].id, s.nations[top].id);
+        if total <= 0.0 || embargoed(&s.embargoes, buyer, seller) {
+            continue;
+        }
+        if roll < commons::embargo_risk(amount / total, total) {
+            let embargo = Embargo {
+                by: seller,
+                on: buyer,
+                until: Some(year + 1 + EMBARGO_YEARS),
+            };
+            s.embargoes.push(embargo);
+            s.events.push(Event::EmbargoStarted(embargo));
+        }
+    }
+}
+
+/// The climate tipping point, the Flourishing race, national collapse and
+/// the costs of imposed embargoes.
+fn standings(s: &mut State) {
+    let year = s.year;
+    let warming = s.commons.warming;
+    if warming >= TIPPING_POINT && s.collapse_year.is_none() {
+        s.collapse_year = Some(year);
+        s.events.push(Event::ClimateCollapse);
+    }
+    for n in s.nations.iter_mut() {
+        let soc = n.society;
+        let st = &mut n.standing;
+        if commons::meets_flourishing(
+            soc.mean_coverage(),
+            soc.gini(),
+            soc.trust,
+            soc.level,
+            st.clean_share,
+        ) {
+            st.streak = st.streak.saturating_add(1);
+            st.contribution += CONTRIBUTION_PER_FLOURISHING_YEAR;
+        } else {
+            st.streak = 0;
+        }
+        if st.streak >= FLOURISHING_TURNS
+            && st.flourished.is_none()
+            && !st.collapsed
+            && warming < WARMING_CEILING
+        {
+            st.flourished = Some(year);
+            s.events.push(Event::Flourished { nation: n.id });
+        }
+        if soc.level == UnrestLevel::Uprising {
+            st.uprising_years = st.uprising_years.saturating_add(1);
+            if st.uprising_years >= COLLAPSE_UPRISING_YEARS && !st.collapsed {
+                st.collapsed = true;
+                s.events.push(Event::Collapsed { nation: n.id });
+            }
+        }
+        let imposed = s
+            .embargoes
+            .iter()
+            .filter(|e| e.by == n.id && e.until.is_none())
+            .count() as f64;
+        st.contribution += CONTRIBUTION_PER_EMBARGO_YEAR * imposed;
+        n.society.trust = (n.society.trust - EMBARGO_TRUST_COST * imposed).max(0.0);
+    }
+}
+
+/// Each mine moves up to `MINE_RATE` from its deposit into its owner's stock,
+/// unless a shortage has stopped it.
 fn mining(s: &mut State) {
+    for m in s.mined.iter_mut() {
+        *m = [0.0; Resource::COUNT];
+    }
     for m in &s.mines {
         let Some(d) = s.map.deposit_mut(m.tile) else {
             continue;
         };
+        // A shortage stops the supplier's mines of that mineral.
+        if s.shortages
+            .iter()
+            .any(|sh| sh.resource == d.resource && sh.supplier == m.owner)
+        {
+            continue;
+        }
         // remaining is never NaN: it starts finite and only drops by finite amounts.
         let taken = d.remaining.clamp(0.0, MINE_RATE);
         d.remaining -= taken;
@@ -236,12 +424,16 @@ fn mining(s: &mut State) {
         if let Some(n) = s.nations.get_mut(usize::from(m.owner.0)) {
             n.stock[Good::from(resource).index()] += taken;
         }
+        if let Some(mined) = s.mined.get_mut(usize::from(m.owner.0)) {
+            mined[resource.index()] += taken;
+        }
     }
 }
 
 /// Fills standing orders good by good, buyers and sellers in nation order,
 /// at base prices. A seller never sells more than it holds, a buyer never
-/// spends more than it has, and nobody trades with itself.
+/// spends more than it has, nobody trades with itself and embargoed pairs
+/// don't trade.
 fn exchange(s: &mut State) {
     s.trades.clear();
     for good in Good::ALL {
@@ -263,7 +455,7 @@ fn exchange(s: &mut State) {
                 if wanted <= 0.0 {
                     break;
                 }
-                if sell.nation == buy.nation {
+                if sell.nation == buy.nation || embargoed(&s.embargoes, sell.nation, buy.nation) {
                     continue;
                 }
                 let (b, v) = (usize::from(buy.nation.0), usize::from(sell.nation.0));
@@ -277,6 +469,8 @@ fn exchange(s: &mut State) {
                 s.nations[b].stock[good.index()] += amount;
                 s.nations[b].treasury -= amount * price;
                 s.nations[v].treasury += amount * price;
+                s.nations[v].standing.contribution +=
+                    CONTRIBUTION_PER_EXPORT_VALUE * amount * price;
                 *left -= amount;
                 wanted -= amount;
                 s.trades.push(Trade {
@@ -376,6 +570,12 @@ fn lab_research(s: &mut State) {
             }
         }
     }
+    let deployers: Vec<[bool; TechId::COUNT]> = s
+        .tech
+        .iter()
+        .map(|t| TechId::ALL.map(|x| t.trl(x) >= 7))
+        .collect();
+    let mut credit = vec![0.0; s.nations.len()];
     for (n, tech) in s.nations.iter().zip(s.tech.iter_mut()) {
         let Some(focus) = tech.focus else { continue };
         if !tech.can_research(focus) {
@@ -389,6 +589,13 @@ fn lab_research(s: &mut State) {
         // Others have deployed it (it cannot be deployed here: TRL < 3).
         if deployed_by[focus.index()] > 0 {
             points *= SPILLOVER;
+            // The nations it learns from earn contribution, shared.
+            let share = CONTRIBUTION_PER_TECH_SHARED / f64::from(deployed_by[focus.index()]);
+            for (c, d) in credit.iter_mut().zip(&deployers) {
+                if d[focus.index()] {
+                    *c += share;
+                }
+            }
         }
         let step = focus.info().lab_cost / 3.0;
         let p = &mut tech.techs[focus.index()];
@@ -401,6 +608,9 @@ fn lab_research(s: &mut State) {
             p.progress = 0.0;
             tech.focus = None;
         }
+    }
+    for (n, c) in s.nations.iter_mut().zip(credit) {
+        n.standing.contribution += c;
     }
 }
 
@@ -450,5 +660,15 @@ fn economy(n: &mut Nation, rng: &mut rand_chacha::ChaCha8Rng) {
         + shock
         - n.society.level.growth_penalty();
     n.output_per_person = (n.output_per_person * (1.0 + growth)).max(0.01);
-    n.emissions = n.population * n.output_per_person * n.carbon_intensity * 0.01;
+    // Green spending builds clean energy (faster with knowledge) and
+    // adaptation.
+    let green = n.budget.green;
+    let st = &mut n.standing;
+    st.clean_share = (st.clean_share
+        + 0.04 * green * (1.0 + n.knowledge / 200.0) * (1.0 - st.clean_share))
+        .clamp(0.0, 1.0);
+    st.adaptation = (st.adaptation + 0.04 * green * (1.0 - st.adaptation)).clamp(0.0, 1.0);
+    let dirty = n.population * n.output_per_person * n.carbon_intensity * 0.01;
+    n.emissions = dirty * (1.0 - st.clean_share);
+    st.contribution += CONTRIBUTION_PER_EMISSION_AVOIDED * dirty * st.clean_share;
 }

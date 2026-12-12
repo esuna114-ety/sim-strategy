@@ -44,30 +44,33 @@ impl Strategy {
     }
 
     /// This turn's budget for a nation: its style, unless riots force
-    /// concessions.
-    pub fn budget(self, nation: &Nation) -> Budget {
-        let b = |research, social, industry| Budget {
+    /// concessions, with more green spending as the world warms.
+    pub fn budget(self, nation: &Nation, warming: f64) -> Budget {
+        let b = |research, social, industry, green| Budget {
             research,
             social,
             industry,
+            green,
         };
         // Every government gives ground once riots break out.
-        if nation.society.level >= UnrestLevel::Riots {
-            return b(0.2, 0.6, 0.2);
-        }
-        match self {
-            Self::Balanced => {
+        let mut budget = if nation.society.level >= UnrestLevel::Riots {
+            b(0.2, 0.55, 0.15, 0.1)
+        } else {
+            match self {
                 // Leans social when inequality runs high.
-                if nation.inequality > 0.45 {
-                    b(0.3, 0.45, 0.25)
-                } else {
-                    Budget::EVEN
-                }
+                Self::Balanced if nation.inequality > 0.35 => b(0.25, 0.4, 0.2, 0.15),
+                Self::Balanced => b(0.25, 0.3, 0.3, 0.15),
+                Self::TechRush => b(0.55, 0.15, 0.2, 0.1),
+                Self::SocialFirst => b(0.2, 0.5, 0.15, 0.15),
+                Self::Industrial => b(0.1, 0.1, 0.75, 0.05),
             }
-            Self::TechRush => b(0.6, 0.15, 0.25),
-            Self::SocialFirst => b(0.25, 0.55, 0.2),
-            Self::Industrial => b(0.15, 0.1, 0.75),
-        }
+        };
+        // Past one degree, the climate climbs the agenda (half as much for
+        // the industrial style).
+        let alarm = (warming - 1.0).clamp(0.0, 1.0);
+        let weight = if self == Self::Industrial { 0.15 } else { 0.3 };
+        budget.green += weight * alarm;
+        budget.normalised()
     }
 }
 
@@ -78,7 +81,7 @@ pub fn play_turn(world: &mut SimWorld, strategies: &[Strategy]) {
     for (nation, strategy) in world.nations().iter().zip(strategies) {
         commands.push(SimCommand::SetBudget {
             nation: nation.id,
-            budget: strategy.budget(nation),
+            budget: strategy.budget(nation, world.commons().warming),
         });
         survey_orders(world, nation, &mut commands);
         mine_orders(world, nation, &mut commands);

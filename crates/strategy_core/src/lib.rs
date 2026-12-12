@@ -7,10 +7,12 @@
 //! `docs/ARCHITECTURE.md`), replaced phase by phase. Phase 2 adds the hex map,
 //! hidden deposits, survey teams and mines. Phase 3 adds goods, factories and
 //! the exchange; Phase 4 the tech tree with readiness levels (TRL); Phase 5
-//! society (income bands, basic needs, trust, unrest).
+//! society (income bands, basic needs, trust, unrest); Phase 6 the climate,
+//! crises and the Flourishing victory.
 
 pub mod bots;
 pub mod commands;
+pub mod commons;
 pub mod economy;
 mod hash;
 pub mod hex;
@@ -26,6 +28,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 pub use commands::{Budget, SimCommand};
+pub use commons::{Commons, Embargo, Event, Outcome, Shortage, Standing};
 pub use economy::{Factory, FactoryKind, Good, Order, Side, Trade};
 pub use hex::Hex;
 pub use map::{Deposit, Map, RegionId, Resource, Terrain, Tile, TileId};
@@ -65,13 +68,6 @@ impl Default for SimConfig {
     }
 }
 
-/// What every nation shares: the global commons.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Commons {
-    /// Cumulative emissions of all nations since 1850, in placeholder units.
-    pub cumulative_emissions: f64,
-}
-
 /// The whole game state, which the rules work on.
 pub(crate) struct State {
     pub year: u16,
@@ -97,6 +93,16 @@ pub(crate) struct State {
     /// `tech[nation]`: research focus and TRL of every technology.
     pub tech: Vec<NationTech>,
     pub commons: Commons,
+    /// Mineral shortages in force, in the order they started.
+    pub shortages: Vec<Shortage>,
+    /// Embargoes in force, in the order they started.
+    pub embargoes: Vec<Embargo>,
+    /// What happened last turn, in order.
+    pub events: Vec<Event>,
+    /// `mined[nation][resource]`: what each nation mined last turn.
+    pub mined: Vec<[f64; Resource::COUNT]>,
+    /// The year the climate tipped, if it did: the game is over.
+    pub collapse_year: Option<u16>,
     pub rng: ChaCha8Rng,
 }
 
@@ -162,8 +168,34 @@ impl SimWorld {
             discoveries: vec![Vec::new(); usize::from(count)],
             tech: vec![NationTech::starting(); usize::from(count)],
             commons: Commons::default(),
+            shortages: Vec::new(),
+            embargoes: Vec::new(),
+            events: Vec::new(),
+            mined: vec![[0.0; Resource::COUNT]; usize::from(count)],
+            collapse_year: None,
             rng,
         };
+        // Flood exposure: the share of each nation's land on the coast or in
+        // wetland.
+        for i in 0..state.nations.len() {
+            let id = state.nations[i].id;
+            let map = &state.map;
+            let (mut land, mut exposed) = (0u32, 0u32);
+            for t in map.tile_ids() {
+                let Some(tile) = map.tile(t) else { continue };
+                if tile.owner != Some(id) || !tile.terrain.is_land() {
+                    continue;
+                }
+                land += 1;
+                let coastal = map
+                    .neighbours(t)
+                    .any(|n| map.tile(n).is_some_and(|x| !x.terrain.is_land()));
+                if coastal || tile.terrain == Terrain::Wetland {
+                    exposed += 1;
+                }
+            }
+            state.nations[i].standing.exposure = f64::from(exposed) / f64::from(land.max(1));
+        }
         // Every nation knows the ground around its own capital.
         for i in 0..state.nations.len() {
             let (id, capital) = (state.nations[i].id, state.nations[i].capital);
@@ -207,8 +239,60 @@ impl SimWorld {
         self.state.year
     }
 
+    /// Over once the end year is reached or the climate has tipped.
     pub fn is_over(&self) -> bool {
-        self.state.year >= self.state.end_year
+        self.state.year >= self.state.end_year || self.state.collapse_year.is_some()
+    }
+
+    /// How the game stands, or how it ended.
+    pub fn outcome(&self) -> Outcome {
+        if let Some(year) = self.state.collapse_year {
+            return Outcome::ClimateCollapse { year };
+        }
+        if !self.is_over() {
+            return Outcome::Ongoing;
+        }
+        let winners: Vec<NationId> = self
+            .state
+            .nations
+            .iter()
+            .filter(|n| n.standing.flourished.is_some() && !n.standing.collapsed)
+            .map(|n| n.id)
+            .collect();
+        if self.state.commons.warming < commons::WARMING_CEILING && !winners.is_empty() {
+            Outcome::SharedWin { winners }
+        } else {
+            Outcome::TimeRanOut
+        }
+    }
+
+    /// Mineral shortages in force.
+    pub fn shortages(&self) -> &[Shortage] {
+        &self.state.shortages
+    }
+
+    /// Embargoes in force.
+    pub fn embargoes(&self) -> &[Embargo] {
+        &self.state.embargoes
+    }
+
+    /// Whether trade between two nations is blocked (either direction).
+    pub fn embargoed(&self, a: NationId, b: NationId) -> bool {
+        rules::embargoed(&self.state.embargoes, a, b)
+    }
+
+    /// What happened during the last turn.
+    pub fn last_events(&self) -> &[Event] {
+        &self.state.events
+    }
+
+    /// What each nation mined last turn, by `Resource::index`.
+    pub fn mined_last_turn(&self, nation: NationId) -> [f64; Resource::COUNT] {
+        self.state
+            .mined
+            .get(usize::from(nation.0))
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn nations(&self) -> &[Nation] {
@@ -335,6 +419,41 @@ impl SimWorld {
         n.society.update_coverage(n.output_per_person, budget);
     }
 
+    /// Scenario setup, not a player action: sets cumulative world
+    /// emissions (and so warming).
+    pub fn scenario_set_emissions(&mut self, cumulative: f64) {
+        let c = &mut self.state.commons;
+        c.cumulative_emissions = if cumulative.is_finite() {
+            cumulative.max(0.0)
+        } else {
+            0.0
+        };
+        c.warming = c.cumulative_emissions / commons::EMISSIONS_PER_DEGREE;
+    }
+
+    /// Scenario setup, not a player action: sets a nation's clean energy
+    /// share, adaptation and flood exposure (each clamped to 0..=1).
+    pub fn scenario_set_standing(
+        &mut self,
+        nation: NationId,
+        clean_share: f64,
+        adaptation: f64,
+        exposure: f64,
+    ) {
+        let unit = |v: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        if let Some(n) = self.state.nations.get_mut(usize::from(nation.0)) {
+            n.standing.clean_share = unit(clean_share);
+            n.standing.adaptation = unit(adaptation);
+            n.standing.exposure = unit(exposure);
+        }
+    }
+
     /// Scenario setup, not a player action: sets a nation's TRL in a
     /// technology (clamped to 0..=9), clearing its progress and pilot.
     pub fn scenario_set_trl(&mut self, nation: NationId, tech: TechId, trl: u8) {
@@ -352,7 +471,18 @@ impl SimWorld {
         let s = &self.state;
         let mut h = hash::Fnv1a::new();
         h.u64(u64::from(s.year));
-        h.f64(s.commons.cumulative_emissions);
+        s.commons.hash_into(&mut h);
+        h.u64(s.collapse_year.map_or(u64::MAX, u64::from));
+        for sh in &s.shortages {
+            h.u64(sh.resource as u64);
+            h.u64(u64::from(sh.supplier.0));
+            h.u64(u64::from(sh.until));
+        }
+        for e in &s.embargoes {
+            h.u64(u64::from(e.by.0));
+            h.u64(u64::from(e.on.0));
+            h.u64(e.until.map_or(u64::MAX, u64::from));
+        }
         s.map.hash_into(&mut h);
         for nation in &s.nations {
             nation.hash_into(&mut h);

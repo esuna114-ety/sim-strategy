@@ -41,7 +41,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | 3 | Goods and supply chains: goods, recipes, factories, stockpiles, treasury, trade between nations; one flagship chain end to end (telegraph) (section 8) | A chain produces from mine to final good in a headless test |
 | 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves (section 9) | Tech progression tests, TRL timings in batch metrics |
 | 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders (section 10) | Social metrics respond to policy in tests |
-| 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score | Crisis tests, win and loss rates per strategy across 1,000 seeds |
+| 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score (section 11) | Crisis tests, win and loss rates per strategy across 1,000 seeds |
 | 7 | Minimal Bevy client: placeholder painted hex map, end turn, build, research, chain view, gazette | Playable 1850 to 1950 game on Windows |
 
 ## 6. Batch runner
@@ -133,3 +133,22 @@ Each phase is verified with tests and the batch runner before the next starts.
 - **Batch runner**: per strategy, mean coverage, trust and years spent at strikes or worse; the CSV adds them per nation.
 - **Scenario setup**: `SimWorld::scenario_set_society` sets bands and output per person, for tests and hand-made scenarios.
 - **Turn order** within the society step: bands, coverage, education, population, trust and unrest; then research and growth use the new unrest rung.
+
+## 11. Commons, crises and the Flourishing victory (Phase 6)
+
+`commons.rs`; each nation has a `Standing`. The budget gains a fourth share, **green** (clean energy and adaptation); `Budget::EVEN` is now a quarter each, and an old budget without `green` still loads.
+
+- **Clean energy and adaptation**: each turn, clean share += 0.04 x green x (1 + knowledge / 200) x (1 − clean share); adaptation += 0.04 x green x (1 − adaptation). Emissions are multiplied by (1 − clean share).
+- **Climate track**: warming = cumulative world emissions / 1,500 per degree. At 3 degrees (the tipping point) the climate collapses: the game ends at once and everyone loses.
+- **Floods**: exposure is the share of a nation's land on the coast or in wetland, fixed by the map. Yearly flood chance = 0.15 x warming x exposure (at most 0.9). A flood destroys 4% x (1 − adaptation) of output per person. Every nation rolls every turn, in id order, so the random stream never depends on the risks.
+- **Critical-mineral shortage** (copper, zinc, lead, nickel): risk = 0.015 x 2 x (top producer's share of world mining − 0.5), zero at half or less. A shortage stops the top producer's mines of that mineral for 5 years; importers' chains starve. Protection: stockpiles, other suppliers, own deposits.
+- **Embargo**: risk = 0.012 x 2 x (top partner's share of a nation's imports by value − 0.5), when imports are worth at least 5. The partner cuts all trade with it for 6 years. Players can impose and lift their own embargoes (`SimCommand::Embargo`); each costs its author 0.01 trust and 2 contribution per turn.
+- **Turn order**: crises expire, mining, taxes, exchange, pilot plants, production, society, research, economy (with clean energy), lab research, climate, floods, crisis rolls, standings (tipping point, Flourishing, collapse, embargo costs).
+- **Flourishing** (the first victory, design doc thresholds): coverage at least 0.95, Gini under 0.30, trust at least 0.6, unrest no worse than grumbling, clean energy at least 90%, held 10 turns in a row while warming is under the 2-degree ceiling. The circular-economy condition waits for recycling.
+- **Outcome** (`SimWorld::outcome`): climate collapse, or at the end year a **shared win** for every nation that flourished (and did not collapse) if warming is under the ceiling, otherwise time ran out.
+- **National collapse**: 15 cumulative years at uprising; that nation can no longer win.
+- **Contribution score**: 0.1 per unit of emissions avoided by clean energy, 0.01 per unit of export value, 0.5 per turn shared among nations whose deployed technology speeds another's research, 5 per year flourishing, −2 per year of an imposed embargo.
+- **Events** (`SimWorld::last_events`): floods, shortages and embargoes starting, nations flourishing or collapsing, climate collapse; for the gazette, the batch runner and tests.
+- **Bots**: each style has a green share (industrial 0.05 to balanced and social 0.15) and adds more green spending as warming passes one degree (half as much for the industrial style).
+- **Batch runner**: warming, floods, shortages and embargoes per game; shared win, climate collapse and time-out rates; per strategy the clean share, the share that flourished, the share that won, and the contribution score.
+- **Scenario setup**: `scenario_set_emissions` and `scenario_set_standing`, for tests and hand-made scenarios.
