@@ -38,7 +38,7 @@ Each phase is verified with tests and the batch runner before the next starts.
 | --- | --- | --- |
 | 1 | Skeleton: `SimWorld`, seeded RNG, command queue, 1850 to 2100 turn clock, placeholder economy (output, inequality, education, knowledge, emissions), shared emissions commons, bot strategies, batch runner, CI and runners | Tests, golden hash on Windows and Linux, batch benchmark in CI |
 | 2 | Map: hex grid (axial coordinates) grouped into regions, surface and hidden subsurface layers, seeded generation with per-nation resource bias, survey units, mines and depletion (section 7) | Generation and survey tests, map stats in the batch runner |
-| 3 | Goods and supply chains: goods, recipes, factories, stockpiles, trade between nations; one flagship chain end to end (telegraph) | A chain produces from mine to final good in a headless test |
+| 3 | Goods and supply chains: goods, recipes, factories, stockpiles, treasury, trade between nations; one flagship chain end to end (telegraph) (section 8) | A chain produces from mine to final good in a headless test |
 | 4 | Technology: three domains (energy storage tiers 1 to 3, steel, communication), TRL bands (lab, pilot, deployment), learning curves | Tech progression tests, TRL timings in batch metrics |
 | 5 | Society: basic-needs coverage, wealth distribution by income band, trust, talent pool feeding research, unrest ladder; replaces the Phase 1 placeholders | Social metrics respond to policy in tests |
 | 6 | Commons and crises: climate track with flood risk, critical-mineral shortage, embargo; Flourishing check and contribution score | Crisis tests, win and loss rates per strategy across 1,000 seeds |
@@ -51,7 +51,25 @@ Each phase is verified with tests and the batch runner before the next starts.
 ## 7. Map (Phase 2)
 
 - **Grid.** Pointy-top hexes in a `width` x `height` rectangle, stored row by row ("odd-r" offset), with axial coordinates for distances and neighbours (`hex.rs`). Integer maths only.
-- **Generation** (`map.rs`, all from the game seed): random elevation smoothed four times, edges lowered, then terrain by elevation rank so every map is 40% ocean, with wetland near the shore and hills and mountains on top. Land masses are labelled so path checks are instant. About one region per 40 land tiles, each land tile joining the nearest region centre. Capitals are spread by farthest-point placement; each nation owns the land within 4 steps of its capital (nearest capital wins).
+- **Generation** (`map.rs`, all from the game seed): random elevation smoothed four times, edges lowered, then terrain by elevation rank so every map is 40% ocean, with wetland near the shore and hills and mountains on top. Land masses are labelled so path checks are instant. About one region per 40 land tiles, each land tile joining the nearest region centre. Capitals are spread by farthest-point placement; each nation owns the land within 6 steps of its capital (nearest capital wins).
 - **Hidden deposits.** Each land tile may hold one deposit (coal, iron, copper, zinc, lead, nickel), with chances and resource weights by terrain. Every nation gets a hint of one resource its land is rich in (two for a resource nation): on its land that resource is four times as likely and half as large again. Players only ever see the hint and survey estimates; `Map::true_deposit` is a god view for tests and the batch runner.
 - **Surveys.** Each nation starts with one survey team and knows the ground around its capital. A team moves up to 3 steps a turn over land and surveys its tile and the 6 around it; a deposit is reported as a size range that always contains the true size. Knowledge is per nation.
-- **Mines and depletion.** A nation can open a mine on its own land where it has found a deposit. Each mine moves up to 2 units a turn into the nation's stockpile until the deposit is empty.
+- **Mines and depletion.** A nation can open a mine on its own land where it has found a deposit. Deposits hold 100 to 500 units (half as much again for hinted resources). Each mine moves up to 2 units a turn into the nation's stockpile until the deposit is empty.
+
+## 8. Economy (Phase 3)
+
+- **Goods** (`economy.rs`): the six raw resources (sharing `Resource` indices), then pig iron, copper wire, zinc-copper cells and telegraph line. Each nation has one national stockpile; there is no transport yet.
+- **Factories**: one recipe per kind, built on a free owned land tile (no mine, no factory) for a treasury price. Each turn, in build order, a factory runs its recipe up to once, or the fraction its inputs allow; `last_runs` shows when it sat idle.
+
+| Factory | Takes per run | Makes | Cost |
+| --- | --- | --- | --- |
+| Iron works | 2 iron, 1 coal | 1 pig iron | 20 |
+| Wire mill | 2 copper, 0.5 coal | 1 copper wire | 25 |
+| Cell works | 1 zinc, 1 copper | 2 zinc-copper cells | 25 |
+| Telegraph works | 2 copper wire, 1 cell, 1 pig iron | 1 telegraph line | 40 |
+
+- **Treasury**: every nation earns 10% of its yearly output; it pays for factories and purchases.
+- **Exchange**: nations keep standing buy and sell orders (one per good and side). Each turn, good by good, buyers and sellers in nation order are matched at fixed base prices; a seller never sells more than it holds, a buyer never spends more than it has, and nobody trades with itself. Every fill is recorded as seller, buyer, good, amount and price, so embargoes (Phase 6) can block pairs of nations and prices can become dynamic later.
+- **Telegraph line** held by a nation adds a little to its output growth.
+- **Turn order**: mining, taxes, exchange, production, society, research, economy, commons.
+- **Scenario setup**: `SimWorld::scenario_set_stock` and `scenario_set_treasury` exist for tests and hand-made scenarios only; players change stocks through mines, factories and trade.

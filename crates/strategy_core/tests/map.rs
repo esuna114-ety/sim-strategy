@@ -208,7 +208,7 @@ fn a_mine_needs_a_surveyed_owned_deposit_and_empties_it() {
     sim.push_command(SimCommand::BuildMine { nation: me, tile });
     sim.end_turn();
     assert_eq!(sim.mines().len(), 1, "only the valid request opens a mine");
-    check_depletion(sim, tile);
+    check_depletion(sim, tile, true);
 }
 
 fn a_mine_after_bot_surveys(mut sim: SimWorld) {
@@ -218,10 +218,10 @@ fn a_mine_after_bot_surveys(mut sim: SimWorld) {
         sim.end_turn();
     }
     let tile = sim.mines().first().expect("bots open a mine").tile;
-    check_depletion(sim, tile);
+    check_depletion(sim, tile, false);
 }
 
-fn check_depletion(mut sim: SimWorld, tile: TileId) {
+fn check_depletion(mut sim: SimWorld, tile: TileId, quiet: bool) {
     let deposit = sim.map().true_deposit(tile).expect("deposit");
     let owner = sim
         .mines()
@@ -229,17 +229,27 @@ fn check_depletion(mut sim: SimWorld, tile: TileId) {
         .find(|m| m.tile == tile)
         .expect("mine")
         .owner;
-    let stock_before = sim.nations()[usize::from(owner.0)].stock[deposit.resource.index()];
+    let stock_of =
+        |sim: &SimWorld| sim.nations()[usize::from(owner.0)].stock[deposit.resource.index()];
+    let stock_before = stock_of(&sim);
     sim.end_turn();
     let after = sim.map().true_deposit(tile).expect("deposit");
-    assert!(
-        (deposit.remaining - after.remaining - MINE_RATE).abs() < 1e-9 || after.remaining == 0.0
-    );
+    let taken = deposit.remaining - after.remaining;
+    assert!((taken - MINE_RATE.min(deposit.remaining)).abs() < 1e-9);
+    if quiet {
+        // Nothing else uses or trades the stock in this game.
+        assert!((stock_of(&sim) - stock_before - taken).abs() < 1e-9);
+    }
+    let turns_left = f64::from(strategy_core::END_YEAR - sim.year());
     sim.run_to_end();
     let end = sim.map().true_deposit(tile).expect("deposit");
-    assert_eq!(end.remaining, 0.0, "250 years empty any deposit");
-    let stock = sim.nations()[usize::from(owner.0)].stock[deposit.resource.index()];
-    assert!(stock - stock_before >= deposit.remaining - 1e-9);
+    let expected = (after.remaining - MINE_RATE * turns_left).max(0.0);
+    assert!(
+        (end.remaining - expected).abs() < 1e-6,
+        "{} vs {expected}",
+        end.remaining
+    );
+    assert!(end.remaining >= 0.0);
 }
 
 #[test]

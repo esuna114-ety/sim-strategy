@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Budget, Knowledge, Nation, SimCommand, SimWorld, TileId, UnitKind};
+use crate::{
+    Budget, FactoryKind, Good, Knowledge, Nation, Side, SimCommand, SimWorld, TileId, UnitKind,
+};
 
 /// A fixed play style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,6 +23,15 @@ impl Strategy {
         Self::SocialFirst,
         Self::Industrial,
     ];
+
+    /// Years between new factories.
+    fn factory_interval(self) -> u16 {
+        match self {
+            Self::Industrial => 6,
+            Self::Balanced => 10,
+            Self::TechRush | Self::SocialFirst => 14,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -65,6 +76,8 @@ pub fn play_turn(world: &mut SimWorld, strategies: &[Strategy]) {
         });
         survey_orders(world, nation, &mut commands);
         mine_orders(world, nation, &mut commands);
+        factory_orders(world, nation, *strategy, &mut commands);
+        trade_orders(world, nation, &mut commands);
     }
     for command in commands {
         world.push_command(command);
@@ -120,21 +133,27 @@ fn survey_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
     }
 }
 
-/// One more mine every ten years, on the biggest known deposit on own land.
+/// One more mine every five years, on own land, favouring big deposits of
+/// resources the nation holds little of.
 fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
     let owned = world
         .mines()
         .iter()
         .filter(|m| m.owner == nation.id)
         .count();
-    let allowed = usize::from((world.year() - crate::START_YEAR) / 10) + 1;
+    let allowed = usize::from((world.year() - crate::START_YEAR) / 5) + 1;
     if owned >= allowed {
         return;
     }
     let map = world.map();
     let mut best: Option<(f64, TileId)> = None;
     for &t in world.discoveries(nation.id) {
-        let Knowledge::Deposit { low, high, .. } = world.knowledge(nation.id, t) else {
+        let Knowledge::Deposit {
+            resource,
+            low,
+            high,
+        } = world.knowledge(nation.id, t)
+        else {
             continue;
         };
         if map.tile(t).is_none_or(|tile| tile.owner != Some(nation.id))
@@ -142,11 +161,11 @@ fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
         {
             continue;
         }
-        {
-            let size = (low + high) / 2.0;
-            if best.is_none_or(|(b, _)| size > b) {
-                best = Some((size, t));
-            }
+        // Big deposits of what it holds little of come first.
+        let held = nation.stock[Good::from(resource).index()];
+        let score = (low + high) / 2.0 / (1.0 + held);
+        if best.is_none_or(|(b, _)| score > b) {
+            best = Some((score, t));
         }
     }
     if let Some((_, tile)) = best {
@@ -154,5 +173,90 @@ fn mine_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
             nation: nation.id,
             tile,
         });
+    }
+}
+
+/// Builds the telegraph chain step by step: the kind it has fewest of next
+/// (chain order breaks ties), on the free owned tile nearest the capital,
+/// and only while most of its factories are busy.
+fn factory_orders(
+    world: &SimWorld,
+    nation: &Nation,
+    strategy: Strategy,
+    out: &mut Vec<SimCommand>,
+) {
+    let owned: Vec<_> = world
+        .factories()
+        .iter()
+        .filter(|f| f.owner == nation.id)
+        .collect();
+    let allowed = usize::from((world.year() - crate::START_YEAR) / strategy.factory_interval()) + 1;
+    // Grow only while the chain mostly keeps up: no new factory while half
+    // or more of them sit idle.
+    let idle = owned.iter().filter(|f| f.last_runs < 0.5).count();
+    if owned.len() >= allowed || (!owned.is_empty() && 2 * idle >= owned.len()) {
+        return;
+    }
+    let Some(kind) = FactoryKind::ALL
+        .iter()
+        .min_by_key(|k| owned.iter().filter(|f| f.kind == **k).count())
+        .copied()
+    else {
+        return;
+    };
+    if nation.treasury < kind.build_cost() + 10.0 {
+        return;
+    }
+    let map = world.map();
+    let busy = |t: TileId| {
+        world.mines().iter().any(|m| m.tile == t) || world.factories().iter().any(|f| f.tile == t)
+    };
+    let tile = map
+        .tile_ids()
+        .filter(|&t| map.tile(t).is_some_and(|x| x.owner == Some(nation.id)) && !busy(t))
+        .min_by_key(|&t| (map.distance(t, nation.capital), t));
+    if let Some(tile) = tile {
+        out.push(SimCommand::BuildFactory {
+            nation: nation.id,
+            tile,
+            kind,
+        });
+    }
+}
+
+/// Buys what its factories lack and sells raw resources they don't need.
+fn trade_orders(world: &SimWorld, nation: &Nation, out: &mut Vec<SimCommand>) {
+    let mut need = [0.0; Good::COUNT];
+    for f in world.factories().iter().filter(|f| f.owner == nation.id) {
+        for &(good, qty) in f.kind.recipe().inputs {
+            need[good.index()] += qty;
+        }
+    }
+    for good in Good::ALL {
+        if good == Good::TelegraphLine {
+            continue;
+        }
+        let (n, stock) = (need[good.index()], nation.stock[good.index()]);
+        let buy = if stock < 2.0 * n { n } else { 0.0 };
+        let sell = if good.is_raw() {
+            (stock - 3.0 * n).max(0.0)
+        } else {
+            0.0
+        };
+        for (side, amount) in [(Side::Buy, buy), (Side::Sell, sell)] {
+            let current = world
+                .orders()
+                .iter()
+                .find(|o| o.nation == nation.id && o.good == good && o.side == side)
+                .map_or(0.0, |o| o.amount);
+            if current != amount {
+                out.push(SimCommand::SetOrder {
+                    nation: nation.id,
+                    good,
+                    side,
+                    amount,
+                });
+            }
+        }
     }
 }

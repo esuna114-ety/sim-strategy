@@ -9,6 +9,7 @@
 
 pub mod bots;
 pub mod commands;
+pub mod economy;
 mod hash;
 pub mod hex;
 pub mod map;
@@ -21,6 +22,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 pub use commands::{Budget, SimCommand};
+pub use economy::{Factory, FactoryKind, Good, Order, Side, Trade};
 pub use hex::Hex;
 pub use map::{Deposit, Map, RegionId, Resource, Terrain, Tile, TileId};
 pub use nation::{Archetype, Nation, NationId};
@@ -72,6 +74,12 @@ pub(crate) struct State {
     pub nations: Vec<Nation>,
     pub units: Vec<Unit>,
     pub mines: Vec<Mine>,
+    pub factories: Vec<Factory>,
+    /// Standing orders, kept sorted by (good, side, nation) so matching
+    /// always runs in the same order.
+    pub orders: Vec<Order>,
+    /// Trades filled in the last turn, in the order they were filled.
+    pub trades: Vec<Trade>,
     /// `intel[nation][tile]`: what each nation knows of each tile.
     pub intel: Vec<Vec<Knowledge>>,
     /// `unknown_land[nation][landmass]`: land tiles that nation has not
@@ -138,6 +146,9 @@ impl SimWorld {
             nations,
             units,
             mines: Vec::new(),
+            factories: Vec::new(),
+            orders: Vec::new(),
+            trades: Vec::new(),
             intel: vec![vec![Knowledge::Unknown; tiles]; usize::from(count)],
             unknown_land: vec![per_landmass; usize::from(count)],
             discoveries: vec![Vec::new(); usize::from(count)],
@@ -207,6 +218,20 @@ impl SimWorld {
         &self.state.mines
     }
 
+    pub fn factories(&self) -> &[Factory] {
+        &self.state.factories
+    }
+
+    /// Standing orders on the exchange.
+    pub fn orders(&self) -> &[Order] {
+        &self.state.orders
+    }
+
+    /// Trades filled during the last turn.
+    pub fn last_trades(&self) -> &[Trade] {
+        &self.state.trades
+    }
+
     /// What `nation` knows about a tile's subsurface.
     pub fn knowledge(&self, nation: NationId, tile: TileId) -> Knowledge {
         self.state
@@ -239,6 +264,30 @@ impl SimWorld {
         &self.state.commons
     }
 
+    /// Scenario setup, not a player action: sets a nation's stock of a good.
+    /// For tests, tutorials and hand-made scenarios; players change stocks
+    /// only through mines, factories and trade.
+    pub fn scenario_set_stock(&mut self, nation: NationId, good: Good, amount: f64) {
+        if let Some(n) = self.state.nations.get_mut(usize::from(nation.0)) {
+            n.stock[good.index()] = if amount.is_finite() {
+                amount.max(0.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// Scenario setup, not a player action: sets a nation's treasury.
+    pub fn scenario_set_treasury(&mut self, nation: NationId, amount: f64) {
+        if let Some(n) = self.state.nations.get_mut(usize::from(nation.0)) {
+            n.treasury = if amount.is_finite() {
+                amount.max(0.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
     /// A hash of the whole game state, identical on every platform for the
     /// same seed and commands. The golden-hash test pins it.
     pub fn state_hash(&self) -> u64 {
@@ -257,6 +306,25 @@ impl SimWorld {
         for m in &s.mines {
             h.u64(u64::from(m.tile.0));
             h.u64(u64::from(m.owner.0));
+        }
+        for f in &s.factories {
+            h.u64(u64::from(f.tile.0));
+            h.u64(u64::from(f.owner.0));
+            h.u64(f.kind as u64);
+            h.f64(f.last_runs);
+        }
+        for o in &s.orders {
+            h.u64(u64::from(o.nation.0));
+            h.u64(o.good as u64);
+            h.u64(o.side as u64);
+            h.f64(o.amount);
+        }
+        for t in &s.trades {
+            h.u64(u64::from(t.seller.0));
+            h.u64(u64::from(t.buyer.0));
+            h.u64(t.good as u64);
+            h.f64(t.amount);
+            h.f64(t.price);
         }
         for known in &s.intel {
             for k in known {
