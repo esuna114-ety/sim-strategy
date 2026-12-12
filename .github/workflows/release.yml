@@ -58,23 +58,29 @@ jobs:
     needs: release-please
     if: always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: [self-hosted, strategy-windows]
+    # Windows PowerShell (System32), not pwsh: the runner starts at boot as a
+    # background task, and the Microsoft Store pwsh found on PATH can't be
+    # launched from there ("Access is denied").
+    defaults:
+      run:
+        shell: powershell
     env:
       TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
-      - shell: pwsh
+      - shell: powershell
         run: |
           Add-Content $env:GITHUB_ENV "CARGO_TARGET_DIR=$env:USERPROFILE\.sim-strategy-target\release"
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.cargo\bin"
           Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
       - uses: dtolnay/rust-toolchain@1.97
-      - shell: pwsh
+      - shell: powershell
         run: Add-Content $env:GITHUB_PATH (Split-Path (rustup which cargo))
       - run: cargo build --release --locked -p strategy_cli
       - name: Package
-        shell: pwsh
+        shell: powershell
         run: |
           $name = "sim-strategy-$env:TAG-windows-x64"
           New-Item -ItemType Directory -Force $name | Out-Null
@@ -84,5 +90,5 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+        shell: powershell
         run: gh release upload $env:TAG $env:ZIP --clobber --repo ${{ github.repository }}

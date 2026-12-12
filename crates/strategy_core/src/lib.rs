@@ -3,22 +3,28 @@
 //! the batch runner all drive it the same way: push [`SimCommand`]s, call
 //! [`SimWorld::end_turn`], read the state.
 //!
-//! Phase 1 rules are a deliberately small placeholder economy (see
-//! `docs/ARCHITECTURE.md`): they exist to prove the turn pipeline, determinism
-//! and the batch runner, and are replaced phase by phase.
+//! Phase 1 economy rules are a deliberately small placeholder (see
+//! `docs/ARCHITECTURE.md`), replaced phase by phase. Phase 2 adds the hex map,
+//! hidden deposits, survey teams and mines.
 
 pub mod bots;
 pub mod commands;
 mod hash;
+pub mod hex;
+pub mod map;
 pub mod nation;
 mod rules;
+pub mod survey;
 
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 pub use commands::{Budget, SimCommand};
+pub use hex::Hex;
+pub use map::{Deposit, Map, RegionId, Resource, Terrain, Tile, TileId};
 pub use nation::{Archetype, Nation, NationId};
+pub use survey::{Knowledge, Mine, Unit, UnitId, UnitKind};
 
 /// The first year of every game.
 pub const START_YEAR: u16 = 1850;
@@ -30,10 +36,13 @@ pub const END_YEAR: u16 = 2100;
 pub struct SimConfig {
     /// Seeds every random choice: same seed + same commands = same game.
     pub seed: u64,
-    /// Number of nations, at least 1. Archetypes cycle social, tech, resource.
+    /// Number of nations, 1 to 16. Archetypes cycle social, tech, resource.
     pub nations: u8,
     /// The game ends once this year is reached (clamped to `START_YEAR..=END_YEAR`).
     pub end_year: u16,
+    /// Map size in hex tiles (each clamped to 8..=512).
+    pub map_width: u32,
+    pub map_height: u32,
 }
 
 impl Default for SimConfig {
@@ -42,6 +51,8 @@ impl Default for SimConfig {
             seed: 0,
             nations: 3,
             end_year: END_YEAR,
+            map_width: 40,
+            map_height: 28,
         }
     }
 }
@@ -53,30 +64,94 @@ pub struct Commons {
     pub cumulative_emissions: f64,
 }
 
+/// The whole game state, which the rules work on.
+pub(crate) struct State {
+    pub year: u16,
+    pub end_year: u16,
+    pub map: Map,
+    pub nations: Vec<Nation>,
+    pub units: Vec<Unit>,
+    pub mines: Vec<Mine>,
+    /// `intel[nation][tile]`: what each nation knows of each tile.
+    pub intel: Vec<Vec<Knowledge>>,
+    /// `unknown_land[nation][landmass]`: land tiles that nation has not
+    /// surveyed yet, per land mass (derived from `intel`, kept for speed).
+    pub unknown_land: Vec<Vec<u32>>,
+    /// `discoveries[nation]`: tiles where that nation found a deposit, in the
+    /// order found (derived from `intel`, kept for speed).
+    pub discoveries: Vec<Vec<TileId>>,
+    pub commons: Commons,
+    pub rng: ChaCha8Rng,
+}
+
 /// One running game.
 pub struct SimWorld {
-    year: u16,
-    end_year: u16,
-    nations: Vec<Nation>,
-    commons: Commons,
+    state: State,
     queue: Vec<SimCommand>,
-    rng: ChaCha8Rng,
 }
 
 impl SimWorld {
     pub fn new(config: SimConfig) -> Self {
         let mut rng = ChaCha8Rng::seed_from_u64(config.seed);
-        let count = config.nations.max(1);
-        let nations = (0..count)
-            .map(|i| Nation::starting(NationId(i), Archetype::cycle(i), &mut rng))
+        let count = config.nations.clamp(1, 16);
+        let archetypes: Vec<Archetype> = (0..count).map(Archetype::cycle).collect();
+        let rich_in: Vec<_> = archetypes
+            .iter()
+            .map(|&a| Nation::roll_rich_in(a, &mut rng))
             .collect();
-        Self {
+        let generated = map::generate(&mut rng, config.map_width, config.map_height, &rich_in);
+        let nations: Vec<Nation> = (0..count)
+            .map(|i| {
+                let n = usize::from(i);
+                Nation::starting(
+                    NationId(i),
+                    archetypes[n],
+                    rich_in[n],
+                    generated.capitals[n],
+                    &mut rng,
+                )
+            })
+            .collect();
+        let units = nations
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Unit {
+                id: UnitId(i as u16),
+                owner: n.id,
+                kind: UnitKind::SurveyTeam,
+                at: n.capital,
+                moved: false,
+                surveyed: false,
+            })
+            .collect();
+        let tiles = generated.map.tiles().len();
+        let mut per_landmass = vec![0u32; generated.map.landmass_count()];
+        for t in generated.map.tile_ids() {
+            if let Some(l) = generated.map.landmass(t) {
+                per_landmass[usize::from(l)] += 1;
+            }
+        }
+        let mut state = State {
             year: START_YEAR,
             end_year: config.end_year.clamp(START_YEAR, END_YEAR),
+            map: generated.map,
             nations,
+            units,
+            mines: Vec::new(),
+            intel: vec![vec![Knowledge::Unknown; tiles]; usize::from(count)],
+            unknown_land: vec![per_landmass; usize::from(count)],
+            discoveries: vec![Vec::new(); usize::from(count)],
             commons: Commons::default(),
-            queue: Vec::new(),
             rng,
+        };
+        // Every nation knows the ground around its own capital.
+        for i in 0..state.nations.len() {
+            let (id, capital) = (state.nations[i].id, state.nations[i].capital);
+            rules::survey_around(&mut state, id, capital);
+        }
+        Self {
+            state,
+            queue: Vec::new(),
         }
     }
 
@@ -95,10 +170,10 @@ impl SimWorld {
             return;
         }
         for command in std::mem::take(&mut self.queue) {
-            rules::apply_command(&mut self.nations, command);
+            rules::apply_command(&mut self.state, command);
         }
-        rules::run_turn(&mut self.nations, &mut self.commons, &mut self.rng);
-        self.year += 1;
+        rules::run_turn(&mut self.state);
+        self.state.year += 1;
     }
 
     /// Plays turns until the game is over.
@@ -109,29 +184,96 @@ impl SimWorld {
     }
 
     pub fn year(&self) -> u16 {
-        self.year
+        self.state.year
     }
 
     pub fn is_over(&self) -> bool {
-        self.year >= self.end_year
+        self.state.year >= self.state.end_year
     }
 
     pub fn nations(&self) -> &[Nation] {
-        &self.nations
+        &self.state.nations
+    }
+
+    pub fn map(&self) -> &Map {
+        &self.state.map
+    }
+
+    pub fn units(&self) -> &[Unit] {
+        &self.state.units
+    }
+
+    pub fn mines(&self) -> &[Mine] {
+        &self.state.mines
+    }
+
+    /// What `nation` knows about a tile's subsurface.
+    pub fn knowledge(&self, nation: NationId, tile: TileId) -> Knowledge {
+        self.state
+            .intel
+            .get(usize::from(nation.0))
+            .and_then(|k| k.get(tile.index()))
+            .copied()
+            .unwrap_or(Knowledge::Unknown)
+    }
+
+    /// How many land tiles `nation` has not surveyed on a land mass.
+    pub fn unknown_land(&self, nation: NationId, landmass: u16) -> u32 {
+        self.state
+            .unknown_land
+            .get(usize::from(nation.0))
+            .and_then(|v| v.get(usize::from(landmass)))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Tiles where `nation` has found a deposit, in the order found.
+    pub fn discoveries(&self, nation: NationId) -> &[TileId] {
+        self.state
+            .discoveries
+            .get(usize::from(nation.0))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn commons(&self) -> &Commons {
-        &self.commons
+        &self.state.commons
     }
 
     /// A hash of the whole game state, identical on every platform for the
     /// same seed and commands. The golden-hash test pins it.
     pub fn state_hash(&self) -> u64 {
+        let s = &self.state;
         let mut h = hash::Fnv1a::new();
-        h.u64(u64::from(self.year));
-        h.f64(self.commons.cumulative_emissions);
-        for nation in &self.nations {
+        h.u64(u64::from(s.year));
+        h.f64(s.commons.cumulative_emissions);
+        s.map.hash_into(&mut h);
+        for nation in &s.nations {
             nation.hash_into(&mut h);
+        }
+        for u in &s.units {
+            h.u64(u64::from(u.id.0));
+            h.u64(u64::from(u.at.0));
+        }
+        for m in &s.mines {
+            h.u64(u64::from(m.tile.0));
+            h.u64(u64::from(m.owner.0));
+        }
+        for known in &s.intel {
+            for k in known {
+                match *k {
+                    Knowledge::Unknown => h.u64(0),
+                    Knowledge::Empty => h.u64(1),
+                    Knowledge::Deposit {
+                        resource,
+                        low,
+                        high,
+                    } => {
+                        h.u64(2 + resource as u64);
+                        h.f64(low);
+                        h.f64(high);
+                    }
+                }
+            }
         }
         h.finish()
     }

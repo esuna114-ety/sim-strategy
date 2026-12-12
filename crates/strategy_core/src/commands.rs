@@ -1,8 +1,12 @@
-//! Everything a player (human or bot) can do, as data.
+//! Everything a player (human or bot) can do, as data. Every command names
+//! the nation issuing it; commands for things that nation does not own are
+//! ignored.
 
 use serde::{Deserialize, Serialize};
 
 use crate::NationId;
+use crate::map::TileId;
+use crate::survey::UnitId;
 
 /// How a nation splits its yearly budget. Shares are relative: they are
 /// normalised to sum to 1 when applied, and bad values (negative, NaN) count
@@ -41,9 +45,23 @@ impl Budget {
     }
 }
 
-/// A request to change the game, applied at the start of the next turn.
+/// A request to change the game, applied at the start of the next turn, in
+/// the order pushed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SimCommand {
-    /// Sets a nation's budget split. Unknown nations are ignored.
+    /// Sets a nation's budget split.
     SetBudget { nation: NationId, budget: Budget },
+    /// Moves a unit towards a tile over land, as far as its moves allow this
+    /// turn. Once per unit per turn.
+    MoveUnit {
+        nation: NationId,
+        unit: UnitId,
+        to: TileId,
+    },
+    /// A survey team surveys the tile it stands on and its neighbours. Once
+    /// per unit per turn, after any move.
+    Survey { nation: NationId, unit: UnitId },
+    /// Opens a mine on an owned tile the nation has surveyed and found a
+    /// deposit on. One mine per tile.
+    BuildMine { nation: NationId, tile: TileId },
 }

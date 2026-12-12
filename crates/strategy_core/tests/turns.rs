@@ -170,6 +170,7 @@ fn golden_run_is_identical_on_every_platform() {
         seed: 42,
         nations: 4,
         end_year: END_YEAR,
+        ..SimConfig::default()
     });
     let strategies = Strategy::ALL;
     while !sim.is_over() {
@@ -179,4 +180,4 @@ fn golden_run_is_identical_on_every_platform() {
     assert_eq!(sim.state_hash(), GOLDEN_HASH);
 }
 
-const GOLDEN_HASH: u64 = 0x9a0c_5426_2492_4110;
+const GOLDEN_HASH: u64 = 0xe3ea_81e2_713a_8cb7;
