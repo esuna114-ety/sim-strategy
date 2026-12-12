@@ -5,11 +5,14 @@
 //! command, and the next end of turn applies it.
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 use strategy_core::bots::{self, Strategy};
 use strategy_core::{
     Budget, Event, FactoryKind, Knowledge, NationId, Outcome, SimCommand, SimConfig, SimWorld,
     TechId, TileId, UnitKind,
 };
+
+use crate::help::Topic;
 
 /// The client plays the MVP era.
 pub const CLIENT_END_YEAR: u16 = 1950;
@@ -92,6 +95,129 @@ pub fn adjust(budget: Budget, share: Share, delta: f64) -> Budget {
     out.normalised()
 }
 
+/// Something to build this turn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Build {
+    Mine(TileId),
+    Factory(TileId, FactoryKind),
+}
+
+impl Build {
+    pub fn tile(self) -> TileId {
+        match self {
+            Build::Mine(t) | Build::Factory(t, _) => t,
+        }
+    }
+
+    pub fn cost(self) -> f64 {
+        match self {
+            Build::Mine(_) => 0.0,
+            Build::Factory(_, k) => k.build_cost(),
+        }
+    }
+}
+
+/// One line of the player's plan, for the cancel buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planned {
+    Research,
+    Survey,
+    Pilot(TechId),
+    Build(usize),
+}
+
+/// The player's orders for this turn, still open to change: nothing reaches
+/// the simulation until the turn ends. Each slot holds one choice, so a second
+/// click replaces the first instead of stacking.
+///
+/// This is also the unit of multiplayer: each player sends their plan as a
+/// list of commands for the turn ([`Plan::commands`]), every machine applies
+/// all of them in nation order, and the deterministic simulation keeps every
+/// copy of the game identical.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    /// A new research focus.
+    pub research: Option<TechId>,
+    /// Where to send the survey team.
+    pub survey: Option<TileId>,
+    pub pilots: Vec<TechId>,
+    /// At most one per tile.
+    pub builds: Vec<Build>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        *self == Plan::default()
+    }
+
+    /// Treasury the plan will spend.
+    pub fn cost(&self) -> f64 {
+        let pilots: f64 = self.pilots.iter().map(|t| t.info().pilot_cost).sum();
+        // `+ 0.0` turns the -0.0 of an empty sum into 0.0.
+        pilots + self.builds.iter().map(|b| b.cost()).sum::<f64>() + 0.0
+    }
+
+    pub fn build_on(&self, tile: TileId) -> Option<Build> {
+        self.builds.iter().copied().find(|b| b.tile() == tile)
+    }
+
+    /// Adds a build, replacing any other build planned on the same tile.
+    pub fn set_build(&mut self, build: Build) {
+        self.builds.retain(|b| b.tile() != build.tile());
+        self.builds.push(build);
+    }
+
+    pub fn cancel(&mut self, what: Planned) {
+        match what {
+            Planned::Research => self.research = None,
+            Planned::Survey => self.survey = None,
+            Planned::Pilot(t) => self.pilots.retain(|&p| p != t),
+            Planned::Build(i) => {
+                if i < self.builds.len() {
+                    self.builds.remove(i);
+                }
+            }
+        }
+    }
+
+    /// The plan as simulation commands, in a fixed order.
+    pub fn commands(&self, sim: &SimWorld, nation: NationId) -> Vec<SimCommand> {
+        let mut out = Vec::new();
+        if let Some(tech) = self.research {
+            out.push(SimCommand::SetResearch {
+                nation,
+                tech: Some(tech),
+            });
+        }
+        for &tech in &self.pilots {
+            out.push(SimCommand::BuildPilot { nation, tech });
+        }
+        for &b in &self.builds {
+            out.push(match b {
+                Build::Mine(tile) => SimCommand::BuildMine { nation, tile },
+                Build::Factory(tile, kind) => SimCommand::BuildFactory { nation, tile, kind },
+            });
+        }
+        if let Some(to) = self.survey
+            && let Some(unit) = sim
+                .units()
+                .iter()
+                .find(|u| u.owner == nation && u.kind == UnitKind::SurveyTeam)
+        {
+            out.push(SimCommand::MoveUnit {
+                nation,
+                unit: unit.id,
+                to,
+            });
+            out.push(SimCommand::Survey {
+                nation,
+                unit: unit.id,
+            });
+        }
+        out
+    }
+}
+
 /// Something the player asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -102,8 +228,16 @@ pub enum Action {
     BuildMine(TileId),
     BuildFactory(TileId, FactoryKind),
     SurveyAt(TileId),
+    Cancel(Planned),
     ToggleAutoSurvey,
     EndTurn,
+    /// Debug: play this many turns in a row.
+    Advance(u16),
+    ToggleDebug,
+    /// Open the encyclopedia at a page, or close it.
+    Help(Option<Topic>),
+    Save,
+    Load,
 }
 
 /// Actions waiting to be handled this frame.
@@ -117,22 +251,32 @@ pub struct Dirty {
     pub panels: bool,
 }
 
-#[derive(Resource)]
+/// The client-side screens that are open; not saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Screens {
+    pub help: Option<Topic>,
+    pub debug: bool,
+    /// A one-line notice for the top bar (saved, loaded, errors).
+    pub notice: Option<&'static str>,
+}
+
+#[derive(Resource, Serialize, Deserialize)]
 pub struct Game {
     pub sim: SimWorld,
     pub player: NationId,
     pub strategies: Vec<Strategy>,
     /// The budget the player has set for the coming turn.
     pub budget: Budget,
-    /// What the player has ordered this turn, for the panel.
-    pub orders: Vec<String>,
+    /// The orders for this turn, still open to change.
+    pub plan: Plan,
+    #[serde(skip)]
     pub selected: Option<TileId>,
     /// Newest first.
     pub gazette: Vec<String>,
     /// The survey ministry moves the team when the player gives no order.
     pub auto_survey: bool,
-    /// The player sent the team somewhere this turn.
-    manual_survey: bool,
+    #[serde(skip)]
+    pub screens: Screens,
 }
 
 impl Game {
@@ -157,11 +301,11 @@ impl Game {
                 Strategy::SocialFirst,
             ],
             budget,
-            orders: Vec::new(),
+            plan: Plan::default(),
             selected: None,
             gazette: Vec::new(),
             auto_survey: true,
-            manual_survey: false,
+            screens: Screens::default(),
         };
         game.post(format!(
             "{}: {} looks to the future. Survey your land, build, research.",
@@ -218,58 +362,47 @@ impl Game {
             && !self.sim.factories().iter().any(|f| f.tile == tile)
     }
 
-    /// Handles one action: queues commands, changes the selection, or ends
-    /// the turn.
+    /// Treasury left once this turn's plan is paid for.
+    pub fn treasury_left(&self) -> f64 {
+        self.nation().treasury - self.plan.cost()
+    }
+
+    /// Handles one action: changes the plan, the selection or the screens,
+    /// or ends the turn. Saving and loading are handled by the caller.
     pub fn apply(&mut self, action: Action) {
-        let p = self.player;
         match action {
             Action::Budget(share, delta) => {
                 self.budget = adjust(self.budget, share, delta);
             }
             Action::Research(tech) => {
-                self.sim.push_command(SimCommand::SetResearch {
-                    nation: p,
-                    tech: Some(tech),
-                });
-                self.orders.push(format!("Research {}", tech.info().name));
+                let current = self.sim.tech(self.player).and_then(|t| t.focus);
+                // Picking the current focus again just cancels a change.
+                self.plan.research = (current != Some(tech)).then_some(tech);
             }
             Action::Pilot(tech) => {
-                self.sim
-                    .push_command(SimCommand::BuildPilot { nation: p, tech });
-                self.orders
-                    .push(format!("Pilot plant: {}", tech.info().name));
-            }
-            Action::Select(tile) => self.selected = tile,
-            Action::BuildMine(tile) => {
-                self.sim
-                    .push_command(SimCommand::BuildMine { nation: p, tile });
-                self.orders.push("Open a mine".into());
-            }
-            Action::BuildFactory(tile, kind) => {
-                self.sim.push_command(SimCommand::BuildFactory {
-                    nation: p,
-                    tile,
-                    kind,
-                });
-                self.orders.push(format!("Build {}", factory_name(kind)));
-            }
-            Action::SurveyAt(tile) => {
-                if let Some(unit) = self.survey_team() {
-                    self.sim.push_command(SimCommand::MoveUnit {
-                        nation: p,
-                        unit: unit.id,
-                        to: tile,
-                    });
-                    self.sim.push_command(SimCommand::Survey {
-                        nation: p,
-                        unit: unit.id,
-                    });
-                    self.orders.push("Survey team: move and survey".into());
-                    self.manual_survey = true;
+                if !self.plan.pilots.contains(&tech) {
+                    self.plan.pilots.push(tech);
                 }
             }
+            Action::Select(tile) => self.selected = tile,
+            Action::BuildMine(tile) => self.plan.set_build(Build::Mine(tile)),
+            Action::BuildFactory(tile, kind) => self.plan.set_build(Build::Factory(tile, kind)),
+            Action::SurveyAt(tile) => {
+                if self.survey_team().is_some() {
+                    self.plan.survey = Some(tile);
+                }
+            }
+            Action::Cancel(what) => self.plan.cancel(what),
             Action::ToggleAutoSurvey => self.auto_survey = !self.auto_survey,
             Action::EndTurn => self.end_turn(),
+            Action::Advance(turns) => {
+                for _ in 0..turns {
+                    self.end_turn();
+                }
+            }
+            Action::ToggleDebug => self.screens.debug = !self.screens.debug,
+            Action::Help(topic) => self.screens.help = topic,
+            Action::Save | Action::Load => {}
         }
     }
 
@@ -290,20 +423,22 @@ impl Game {
             nation: p,
             budget: self.budget,
         });
+        for c in self.plan.commands(&self.sim, p) {
+            self.sim.push_command(c);
+        }
         for c in bots::assist_trade(&self.sim, p) {
             self.sim.push_command(c);
         }
-        if self.auto_survey && !self.manual_survey {
+        if self.auto_survey && self.plan.survey.is_none() {
             for c in bots::assist_survey(&self.sim, p) {
                 self.sim.push_command(c);
             }
         }
-        self.manual_survey = false;
+        self.plan = Plan::default();
         let strategies = self.strategies.clone();
         bots::play_turn_except(&mut self.sim, &strategies, Some(p));
         let year = self.sim.year();
         self.sim.end_turn();
-        self.orders.clear();
 
         let mut lines = Vec::new();
         for (n, old) in self.sim.nations().iter().zip(&before) {
@@ -417,18 +552,75 @@ pub fn handle_actions(
         return;
     }
     for action in std::mem::take(&mut actions.0) {
-        if action == Action::EndTurn {
-            dirty.markers = true;
+        game.screens.notice = None;
+        match action {
+            Action::EndTurn | Action::Advance(_) => {
+                dirty.markers = true;
+                game.apply(action);
+                // Autosave at the start of every new turn.
+                if let Err(e) = crate::save::write(&game, crate::save::AUTOSAVE) {
+                    warn!("autosave failed: {e}");
+                }
+            }
+            Action::Save => {
+                game.screens.notice =
+                    Some(match crate::save::write(&game, crate::save::QUICKSAVE) {
+                        Ok(()) => "Game saved.",
+                        Err(e) => {
+                            warn!("save failed: {e}");
+                            "Saving failed (see the log)."
+                        }
+                    });
+            }
+            Action::Load => {
+                let screens = game.screens;
+                match crate::save::read(crate::save::QUICKSAVE) {
+                    Ok(loaded) => {
+                        *game = loaded;
+                        game.screens = Screens {
+                            notice: Some("Game loaded."),
+                            ..screens
+                        };
+                        dirty.markers = true;
+                    }
+                    Err(e) => {
+                        warn!("load failed: {e}");
+                        game.screens.notice = Some("No readable quick-save yet.");
+                    }
+                }
+            }
+            _ => game.apply(action),
         }
-        game.apply(action);
     }
     dirty.panels = true;
 }
 
-/// Enter or Space ends the turn.
-pub fn turn_hotkeys(keys: Res<ButtonInput<KeyCode>>, mut actions: ResMut<Actions>) {
+/// Enter or Space ends the turn; F1 help, F3 debug, F5 save, F9 load,
+/// Escape closes the encyclopedia.
+pub fn turn_hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    game: Res<Game>,
+    mut actions: ResMut<Actions>,
+) {
+    let mut push = |a| actions.0.push(a);
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-        actions.0.push(Action::EndTurn);
+        push(Action::EndTurn);
+    }
+    if keys.just_pressed(KeyCode::F1) {
+        let open = game.screens.help.is_some();
+        push(Action::Help((!open).then_some(Topic::HowToPlay)));
+    }
+    if keys.just_pressed(KeyCode::Escape) && game.screens.help.is_some() {
+        push(Action::Help(None));
+    }
+    if keys.just_pressed(KeyCode::F3) {
+        push(Action::ToggleDebug);
+    }
+    if keys.just_pressed(KeyCode::F5) {
+        push(Action::Save);
+    }
+    if keys.just_pressed(KeyCode::F9) {
+        push(Action::Load);
     }
 }
 
@@ -497,7 +689,7 @@ mod tests {
             game.sim.tech(game.player).and_then(|t| t.focus),
             Some(TechId::Bessemer)
         );
-        assert!(game.orders.is_empty());
+        assert!(game.plan.is_empty());
         while !game.sim.is_over() {
             game.apply(Action::EndTurn);
         }
@@ -509,5 +701,58 @@ mod tests {
         assert!(game.sim.discoveries(game.player).len() > known);
         game.apply(Action::EndTurn);
         assert_eq!(game.sim.year(), CLIENT_END_YEAR, "no turns after the end");
+    }
+
+    #[test]
+    fn a_research_choice_can_be_changed_or_cancelled_before_the_turn_ends() {
+        let mut game = Game::new(4);
+        let before = game.sim.tech(game.player).and_then(|t| t.focus);
+        game.apply(Action::Research(TechId::Bessemer));
+        game.apply(Action::Research(TechId::LeadAcid));
+        assert_eq!(game.plan.research, Some(TechId::LeadAcid), "replaced");
+        game.apply(Action::Cancel(Planned::Research));
+        assert_eq!(game.plan.research, None);
+        game.apply(Action::EndTurn);
+        assert_eq!(
+            game.sim.tech(game.player).and_then(|t| t.focus),
+            before,
+            "a cancelled choice never reaches the simulation"
+        );
+    }
+
+    #[test]
+    fn repeated_survey_and_build_orders_replace_each_other() {
+        let mut game = Game::new(5);
+        let tiles: Vec<TileId> = game.sim.map().tile_ids().take(3).collect();
+        for &t in &tiles {
+            game.apply(Action::SurveyAt(t));
+        }
+        assert_eq!(game.plan.survey, Some(tiles[2]), "one survey order only");
+        game.apply(Action::BuildMine(tiles[0]));
+        game.apply(Action::BuildFactory(tiles[0], FactoryKind::IronWorks));
+        game.apply(Action::BuildFactory(tiles[1], FactoryKind::IronWorks));
+        assert_eq!(game.plan.builds.len(), 2, "one build per tile");
+        assert_eq!(
+            game.plan.build_on(tiles[0]),
+            Some(Build::Factory(tiles[0], FactoryKind::IronWorks))
+        );
+        assert!((game.plan.cost() - 2.0 * FactoryKind::IronWorks.build_cost()).abs() < 1e-9);
+        game.apply(Action::Pilot(TechId::Bessemer));
+        game.apply(Action::Pilot(TechId::Bessemer));
+        assert_eq!(game.plan.pilots, vec![TechId::Bessemer]);
+        game.apply(Action::Cancel(Planned::Build(0)));
+        game.apply(Action::Cancel(Planned::Pilot(TechId::Bessemer)));
+        game.apply(Action::Cancel(Planned::Survey));
+        assert_eq!(game.plan.builds.len(), 1);
+        assert!(game.plan.pilots.is_empty() && game.plan.survey.is_none());
+    }
+
+    #[test]
+    fn the_debug_menu_plays_several_years_at_once() {
+        let mut game = Game::new(6);
+        game.apply(Action::Advance(10));
+        assert_eq!(game.sim.year(), 1860);
+        game.apply(Action::Advance(500));
+        assert_eq!(game.sim.year(), CLIENT_END_YEAR);
     }
 }

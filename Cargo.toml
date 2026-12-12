@@ -12,8 +12,9 @@ publish = false
 [workspace.dependencies]
 strategy_core = { path = "crates/strategy_core" }
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rand = { version = "0.10", default-features = false }
-rand_chacha = { version = "0.10", default-features = false }
+rand_chacha = { version = "0.10", default-features = false, features = ["serde"] }
 bevy = "0.20.1"
 
 [workspace.lints.rust]

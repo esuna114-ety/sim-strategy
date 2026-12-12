@@ -69,6 +69,7 @@ impl Default for SimConfig {
 }
 
 /// The whole game state, which the rules work on.
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct State {
     pub year: u16,
     pub end_year: u16,
@@ -106,7 +107,53 @@ pub(crate) struct State {
     pub rng: ChaCha8Rng,
 }
 
+/// Version of the save file layout; bump it when `State` changes shape so
+/// old saves are refused cleanly instead of loading wrong.
+pub const SAVE_FORMAT: u32 = 1;
+
+/// Why a save file could not be loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// Written by a different version of the game.
+    WrongFormat(u32),
+    /// Not a save file, or damaged.
+    Corrupt(String),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongFormat(v) => write!(
+                f,
+                "save format {v} is from another version (this game reads {SAVE_FORMAT})"
+            ),
+            Self::Corrupt(e) => write!(f, "not a readable save file: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+#[derive(Serialize)]
+struct SaveRef<'a> {
+    format: u32,
+    world: &'a SimWorld,
+}
+
+#[derive(Deserialize)]
+struct SaveProbe {
+    format: u32,
+}
+
+#[derive(Deserialize)]
+struct SaveOwned {
+    #[allow(dead_code)]
+    format: u32,
+    world: SimWorld,
+}
+
 /// One running game.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SimWorld {
     state: State,
     queue: Vec<SimCommand>,
@@ -205,6 +252,32 @@ impl SimWorld {
             state,
             queue: Vec::new(),
         }
+    }
+
+    /// Writes the whole game (state, random generator and queued commands)
+    /// as a save file. [`load`](Self::load) restores it exactly: the loaded
+    /// game plays on identically to one that was never saved. The same
+    /// snapshot is what a multiplayer host will send to a joining player.
+    pub fn save(&self) -> String {
+        let file = SaveRef {
+            format: SAVE_FORMAT,
+            world: self,
+        };
+        // Serialising plain data to a string cannot fail; fall back to an
+        // empty string rather than panic if it somehow does.
+        serde_json::to_string(&file).unwrap_or_default()
+    }
+
+    /// Restores a game written by [`save`](Self::save).
+    pub fn load(text: &str) -> Result<Self, LoadError> {
+        let probe: SaveProbe =
+            serde_json::from_str(text).map_err(|e| LoadError::Corrupt(e.to_string()))?;
+        if probe.format != SAVE_FORMAT {
+            return Err(LoadError::WrongFormat(probe.format));
+        }
+        let file: SaveOwned =
+            serde_json::from_str(text).map_err(|e| LoadError::Corrupt(e.to_string()))?;
+        Ok(file.world)
     }
 
     /// Queues a command; the next [`end_turn`](Self::end_turn) applies it.

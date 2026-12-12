@@ -8,8 +8,12 @@
 
 mod camera;
 mod display;
+mod fonts;
 mod game;
+mod help;
 mod hexmap;
+mod icons;
+mod save;
 mod ui;
 
 use bevy::prelude::*;
@@ -41,7 +45,12 @@ fn main() {
         .init_resource::<hexmap::Borders>()
         .add_systems(
             Startup,
-            (setup_world, ui::spawn_panels, display::maximize_window),
+            (
+                fonts::load_fonts,
+                setup_world,
+                ui::spawn_panels,
+                display::maximize_window,
+            ),
         )
         .add_systems(
             Update,
@@ -85,6 +94,8 @@ fn refresh_markers(
     mut dirty: ResMut<Dirty>,
     game: Res<Game>,
     markers: Query<Entity, With<hexmap::Marker>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     if !dirty.markers {
         return;
@@ -93,5 +104,11 @@ fn refresh_markers(
     for e in &markers {
         commands.entity(e).despawn();
     }
-    hexmap::spawn_markers(&mut commands, &game.sim, game.player);
+    hexmap::spawn_markers(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &game.sim,
+        game.player,
+    );
 }

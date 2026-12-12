@@ -16,7 +16,9 @@ use strategy_core::{
 pub const HEX_SIZE: f32 = 30.0;
 const SQRT_3: f32 = 1.732_050_8;
 const MAP_Z: f32 = 0.0;
+const FOG_Z: f32 = 1.0;
 const MARKER_Z: f32 = 2.0;
+const ICON_Z: f32 = 3.0;
 
 /// World position of a hex centre (y up, row 0 at the top).
 pub fn hex_to_world(hex: Hex) -> Vec2 {
@@ -206,14 +208,85 @@ pub fn draw_borders(borders: Res<Borders>, mut gizmos: Gizmos) {
     }
 }
 
+/// Land the player has not surveyed, drawn as a pale haze over the map so
+/// surveyed ground stands out. One mesh, rebuilt after every turn.
+pub fn fog_mesh(sim: &SimWorld, player: NationId) -> Mesh {
+    let map = sim.map();
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for t in map.tile_ids() {
+        let Some(tile) = map.tile(t) else { continue };
+        if !tile.terrain.is_land() || sim.knowledge(player, t) != Knowledge::Unknown {
+            continue;
+        }
+        let centre = hex_to_world(tile.hex);
+        let base = positions.len() as u32;
+        let c = [0.60, 0.62, 0.65, 0.55];
+        positions.push([centre.x, centre.y, 0.0]);
+        colors.push(c);
+        for corner in corners(centre, HEX_SIZE * 0.97) {
+            positions.push([corner.x, corner.y, 0.0]);
+            colors.push(c);
+        }
+        for k in 0..6u32 {
+            indices.extend([base, base + 1 + (k + 1) % 6, base + 1 + k]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 /// Marks entities rebuilt after every turn.
 #[derive(Component)]
 pub struct Marker;
 
 /// Rebuilds the markers: capitals, deposits the player knows, mines,
 /// factories and survey teams.
-pub fn spawn_markers(commands: &mut Commands, sim: &SimWorld, player: NationId) {
+pub fn spawn_markers(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
+    sim: &SimWorld,
+    player: NationId,
+) {
+    commands.spawn((
+        Marker,
+        Mesh2d(meshes.add(fog_mesh(sim, player))),
+        MeshMaterial2d(materials.add(ColorMaterial::default())),
+        // Transparent meshes are sorted by their transform's z, not their
+        // vertices': lift the haze above the map.
+        Transform::from_xyz(0.0, 0.0, FOG_Z),
+    ));
     let map = sim.map();
+    let mut icon = |p: Vec2, offset: Vec2, s: &str| {
+        commands.spawn((
+            Marker,
+            Text2d::new(s),
+            TextFont {
+                font: crate::fonts::regular(),
+                font_size: 20.0.into(),
+                ..default()
+            },
+            TextColor(Color::srgb(0.05, 0.04, 0.03)),
+            Transform::from_translation((p + offset).extend(ICON_Z)),
+        ));
+    };
+    for m in sim.mines() {
+        if let Some(p) = map.tile(m.tile).map(|x| hex_to_world(x.hex)) {
+            icon(p, Vec2::new(0.0, -14.0), crate::icons::MINE);
+        }
+    }
+    for f in sim.factories() {
+        if let Some(p) = map.tile(f.tile).map(|x| hex_to_world(x.hex)) {
+            icon(p, Vec2::new(0.0, -14.0), crate::icons::factory(f.kind));
+        }
+    }
     let at = |t: TileId| map.tile(t).map(|x| hex_to_world(x.hex));
     let mut put = |p: Vec2, offset: Vec2, color: Color, size: f32, z: f32| {
         commands.spawn((

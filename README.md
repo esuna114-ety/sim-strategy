@@ -12,7 +12,7 @@ A turn-based strategy game about guiding a nation from 1850 to 2100 towards tech
 cargo run --release -p game_client
 ```
 
-You lead Avalen from 1850 to 1950 against two bot nations. Click a tile to select it; WASD or right-drag pans, the wheel zooms; Enter ends the year. Set your budget, pick research, build pilot plants, open mines on surveyed deposits, build factories, and watch the gazette. Each CI run on Windows also uploads a ready-built `sim_strategy.exe` (Actions → the run → Artifacts).
+You lead Avalen from 1850 to 1950 against two bot nations. Click a tile to select it; WASD or right-drag pans, the wheel zooms; Enter ends the year. Set your budget, pick research, build pilot plants, open mines on surveyed deposits, build factories, and watch the gazette. Orders can be changed or cancelled until you end the turn. F1 opens the encyclopedia (rules and the history of every technology), F5 / F9 save and load (an autosave runs every turn), F3 opens a debug menu that plays several years at once. Each CI run on Windows also uploads a ready-built `sim_strategy.exe` (Actions → the run → Artifacts).
 
 ## Run the simulations
 
